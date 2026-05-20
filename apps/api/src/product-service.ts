@@ -1,5 +1,6 @@
 import {
   createExportFiles,
+  GeminiGenerationError,
   generateDeterministicPack,
   repairContentPack,
   simulateContentPack,
@@ -138,7 +139,23 @@ export function createProductService(
         detail: `Generating ${generator.kind} draft entities.`
       });
 
-      const pack = await generator.generatePack(brief);
+      let pack: ContentPack;
+      try {
+        pack = await generator.generatePack(brief);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : `${generator.kind} generation failed.`;
+        await repository.updateRun(run.id, {
+          status: "failed",
+          progress: 100,
+          detail: `${generator.kind} generation failed.`,
+          error: message,
+          finishedAt: new Date().toISOString()
+        });
+        throw new ProductHttpError(
+          error instanceof GeminiGenerationError ? 503 : 502,
+          `${generator.kind} generation failed: ${message}`
+        );
+      }
       const validationReport = validateContentPack(pack);
       if (validationReport.status !== "pass") {
         await repository.updateRun(run.id, {
@@ -371,10 +388,25 @@ export function createProductService(
       });
       const bytes = createStoredZip(files);
       const storageKey = `exports/${packId}/${exportId}.zip`;
-      await exportStorage.putObject(storageKey, bytes);
-      const stored = await exportStorage.headObject(storageKey);
-      if (stored === undefined || stored.size !== bytes.byteLength) {
-        throw new ProductHttpError(503, "MinIO export object was not stored correctly.");
+      try {
+        await exportStorage.putObject(storageKey, bytes);
+        const stored = await exportStorage.headObject(storageKey);
+        if (stored === undefined || stored.size !== bytes.byteLength) {
+          throw new ProductHttpError(503, "MinIO export object was not stored correctly.");
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Export storage failed.";
+        await repository.updateRun(run.id, {
+          status: "failed",
+          progress: 100,
+          detail: "Export ZIP failed.",
+          error: message,
+          finishedAt: new Date().toISOString()
+        });
+        if (error instanceof ProductHttpError) {
+          throw error;
+        }
+        throw new ProductHttpError(503, `Export storage failed: ${message}`);
       }
       const exportRecord = await repository.saveExport({
         id: exportId,
@@ -624,10 +656,12 @@ function sanitizeExports<
   T extends {
     readonly id: string;
     readonly bytes: Uint8Array;
+    readonly storageKey: string;
   }
 >(records: readonly T[]) {
   return records.map((record) => {
-    const { bytes: _bytes, ...rest } = record;
+    const { bytes: _bytes, storageKey, ...rest } = record;
+    void storageKey;
     return {
       ...rest,
       size: _bytes.byteLength,

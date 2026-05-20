@@ -18,7 +18,7 @@ const steps = [
   dockerCompose("down", "-v", "--remove-orphans"),
   dockerCompose("up", "-d", "postgres", "redis", "minio", "minio-init"),
   ["pnpm", ["db:migrate"]],
-  dockerCompose("up", "-d", "--build", "api", "worker", "editor"),
+  dockerCompose("up", "-d", "--wait", "--build", "api", "worker", "editor"),
   ["pnpm", ["test:e2e"]],
   createMinioExportProofStep()
 ];

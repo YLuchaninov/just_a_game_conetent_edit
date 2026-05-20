@@ -68,12 +68,18 @@ commands:
 command_status:
   package_manifest_present: true
   runnable_project_commands_configured: true
-  reason: "pnpm workspace exists with lint, typecheck, test, build, product-test, Docker, API, editor, worker, product domain packages, Gemini generation adapter, deterministic test fixtures, validation, simulation, MinIO export, and fixtures."
+  reason: "pnpm workspace exists with lint, typecheck, test, build, product-test, Docker, source-dev, built Compose dev, API, editor, worker, product domain packages, Gemini generation adapter, deterministic test fixtures, validation, simulation, MinIO export, and fixtures."
   documented_future_commands:
     install: "pnpm install"
     dev: "pnpm dev"
+    dev_source: "pnpm dev:source"
+    dev_build: "pnpm dev:build"
+    dev_infra: "pnpm dev:infra"
     worker: "pnpm dev:worker"
     db_migrate: "pnpm db:migrate"
+    docker_up: "pnpm docker:up"
+    docker_down: "pnpm docker:down"
+    docker_down_volumes: "pnpm docker:down:volumes"
     lint: "eslint ."
     typecheck: "tsc -b --pretty false"
     test: "vitest run"

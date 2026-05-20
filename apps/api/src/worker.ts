@@ -1,9 +1,11 @@
 import { readEnv } from "./env.js";
 import { startBullMqWorker } from "./job-queue.js";
+import { writeOpsLog } from "./observability.js";
 
 const env = readEnv();
 
-console.log("frontier-forge-worker starting", {
+writeOpsLog({
+  event: "worker.started",
   environment: env.NODE_ENV,
   databaseConfigured: Boolean(env.DATABASE_URL),
   redisConfigured: Boolean(env.REDIS_URL),
@@ -19,9 +21,7 @@ console.log("frontier-forge-worker starting", {
 const worker = startBullMqWorker(env);
 
 const heartbeat = setInterval(() => {
-  console.log("frontier-forge-worker heartbeat", {
-    at: new Date().toISOString()
-  });
+  writeOpsLog({ event: "worker.heartbeat", environment: env.NODE_ENV });
 }, 30_000);
 
 process.on("SIGTERM", () => {

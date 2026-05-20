@@ -2478,10 +2478,13 @@ EMBEDDING_MODEL=gemini-embedding-001
 
 ```bash
 pnpm install
-pnpm db:migrate
 pnpm dev
-pnpm dev:worker
+pnpm dev:build
+pnpm docker:down
+pnpm docker:down:volumes
 ```
+
+`pnpm dev` starts source dev with Compose infrastructure and no Docker image build. `pnpm dev:build` starts infrastructure, runs migrations, builds API/worker/editor images, and starts the full Compose stack. `pnpm docker:down` preserves named volumes; `pnpm docker:down:volumes` deletes them for a clean local state.
 
 ---
 

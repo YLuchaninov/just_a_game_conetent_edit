@@ -1,5 +1,19 @@
 import { expect, test } from "@playwright/test";
 
+test.describe.configure({ mode: "serial" });
+
+test("shows empty workspace and blocked export gates before generation", async ({ page }) => {
+  await page.goto("/?section=workspace");
+  await expect(page.getByRole("heading", { name: "Graph-first authoring surface" })).toBeVisible();
+  await expect(page.getByText("Generate a pack to populate the tree.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Validate" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Export blocked" })).toBeDisabled();
+
+  await page.getByRole("link", { name: /Export/i }).click();
+  await expect(page.getByText(/Validation/i).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Export blocked" }).last()).toBeDisabled();
+});
+
 test("creates, validates, simulates, approves, and exports a pack", async ({ page }) => {
   await page.goto("/?section=generation");
   await expect(page.getByRole("heading", { name: "Generation studio" })).toBeVisible();

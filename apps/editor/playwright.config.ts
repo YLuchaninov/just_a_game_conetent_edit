@@ -29,7 +29,7 @@ export default defineConfig({
           timeout: 60_000
         },
         {
-          command: "pnpm dev",
+          command: "pnpm --dir ../.. dev:editor",
           url: "http://127.0.0.1:3000",
           reuseExistingServer: true,
           timeout: 60_000

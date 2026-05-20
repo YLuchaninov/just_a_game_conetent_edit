@@ -43,6 +43,13 @@ Planned high-level layers:
 - PostgreSQL with pgvector: projects, packs, content entities, versions, graph edges, validation reports, simulation reports, generation checkpoints, embeddings.
 - Object storage: MinIO is the required cloud-independent object store for export ZIPs, generated previews, and sanitized prompt logs in the Docker product-test stack.
 
+Local development command contract:
+
+- `pnpm dev` starts source dev with Docker Compose infrastructure services and no Docker image build.
+- `pnpm dev:build` starts infrastructure, runs host-side database migrations, builds API/worker/editor images, and starts the full Docker Compose stack.
+- `pnpm docker:down` stops Compose services while preserving named volumes.
+- `pnpm docker:down:volumes` stops Compose services and deletes named volumes for a clean local database/object store.
+
 Primary data flow:
 
 - author brief enters the API;

@@ -1,3 +1,6 @@
+import { resolve } from "node:path";
+import { loadEnvFile } from "node:process";
+
 import { z } from "zod";
 
 const EnvBaseSchema = z.object({
@@ -6,6 +9,7 @@ const EnvBaseSchema = z.object({
     .default("development"),
   API_HOST: z.string().min(1).default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(4000),
+  CORS_ORIGINS: z.string().default(""),
   DATABASE_URL: z
     .string()
     .url()
@@ -45,10 +49,77 @@ const EnvSchema = EnvBaseSchema.superRefine((value, context) => {
       });
     }
   }
+
+  if (
+    (value.NODE_ENV === "staging" || value.NODE_ENV === "production") &&
+    value.CORS_ORIGINS.trim().length === 0
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["CORS_ORIGINS"],
+      message: "CORS_ORIGINS is required for staging/production product stack."
+    });
+  }
 });
 
 export type AppEnv = z.infer<typeof EnvBaseSchema>;
 
 export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
+  loadLocalEnvFile(source);
   return EnvSchema.parse(source);
+}
+
+export function getAllowedCorsOrigins(env: Pick<AppEnv, "CORS_ORIGINS" | "NODE_ENV">): string[] {
+  const configured = env.CORS_ORIGINS
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+
+  if (configured.length > 0) {
+    return configured;
+  }
+
+  if (env.NODE_ENV === "development" || env.NODE_ENV === "test") {
+    return ["http://localhost:3000", "http://127.0.0.1:3000"];
+  }
+
+  return [];
+}
+
+function loadLocalEnvFile(source: NodeJS.ProcessEnv): void {
+  if (source !== process.env) {
+    return;
+  }
+
+  const candidates = [
+    resolve(process.cwd(), ".env"),
+    resolve(process.cwd(), "../../.env")
+  ];
+  const checked = new Set<string>();
+
+  for (const candidate of candidates) {
+    if (checked.has(candidate)) {
+      continue;
+    }
+    checked.add(candidate);
+
+    try {
+      loadEnvFile(candidate);
+      return;
+    } catch (error) {
+      if (isMissingFileError(error)) {
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "ENOENT"
+  );
 }

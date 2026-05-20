@@ -4,6 +4,7 @@ import { createGeminiAdapter, generateDeterministicPack } from "@frontier-forge/
 import { readEnv } from "./env.js";
 import { createInMemoryExportStorage, createMinioExportStorage } from "./export-storage.js";
 import { createBullMqJobQueue, createInlineJobQueue } from "./job-queue.js";
+import { opsEvent } from "./observability.js";
 import { createProductService } from "./product-service.js";
 import { buildServer } from "./server.js";
 
@@ -46,6 +47,16 @@ try {
     host: env.API_HOST,
     port: env.API_PORT
   });
+  server.log.info(opsEvent({
+    event: "api.started",
+    environment: env.NODE_ENV,
+    host: env.API_HOST,
+    port: env.API_PORT,
+    databaseMode: env.NODE_ENV === "test" ? "memory" : "postgres",
+    queueMode: queue.mode,
+    storageMode: storage.mode,
+    aiProvider: generator.kind
+  }));
 } catch (error) {
   server.log.error(error);
   process.exitCode = 1;

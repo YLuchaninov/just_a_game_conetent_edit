@@ -159,7 +159,6 @@ type ExportSummary = {
   filename: string;
   contentType: string;
   size: number;
-  storageKey: string;
   manifest: {
     exportId: string;
     packId: string;
@@ -426,7 +425,9 @@ export default function HomePage() {
   const canApprove =
     selectedPack === undefined ? false : selectedPack.validationReport?.status === "pass";
   const canExport =
-    selectedPack === undefined ? false : canApprove && selectedPack.approvedAt !== undefined;
+    selectedPack === undefined
+      ? false
+      : canApprove && selectedPack.approvedAt !== undefined && selectedPack.simulationSummary !== undefined;
   const handleNodeClick: NodeMouseHandler = (_event, node) => {
     setSelectedNodeId(node.id);
     setSelectedEntityId(node.id);
@@ -909,7 +910,6 @@ function ExportSection(props: {
           ) : (
             <>
               <TextBlock title="Artifact" body={latest.filename} />
-              <TextBlock title="Storage key" body={latest.storageKey} />
               <TextBlock title="Size" body={`${String(latest.size)} bytes`} />
               {latest.manifest.files.map((file) => (
                 <CompactRow key={file.path} title={file.path} meta={`${String(file.bytes)} bytes - ${file.sha256.slice(0, 12)}`} badge="hashed" />

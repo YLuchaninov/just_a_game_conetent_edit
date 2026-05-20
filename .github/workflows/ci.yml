@@ -5,9 +5,25 @@ on:
     branches: ["main"]
   pull_request:
 
+permissions: read-all
+
 jobs:
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
   verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -37,6 +53,7 @@ jobs:
       REDIS_URL: redis://localhost:6379
       S3_ENDPOINT: http://localhost:9000
       S3_BUCKET: frontier-forge
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
       GEMINI_API_KEY: ""
       DEFAULT_GENERATION_MODEL: gemini-2.5-pro
       DEFAULT_CRITIC_MODEL: gemini-2.5-flash
@@ -56,4 +73,12 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm test:coverage
+      - run: pnpm audit:high
+      - run: pnpm --silent sbom > sbom.cdx.json
+      - run: node scripts/verify-sbom.mjs sbom.cdx.json
       - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontier-forge-sbom
+          path: sbom.cdx.json

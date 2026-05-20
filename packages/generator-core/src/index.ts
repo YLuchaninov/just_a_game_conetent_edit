@@ -34,6 +34,23 @@ export type PackGeneratorAdapter = {
   generatePack(brief: AdventureBrief): Promise<ContentPack>;
 };
 
+export class GeminiGenerationError extends Error {
+  readonly status?: number;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    input: { readonly status?: number; readonly retryable?: boolean } = {}
+  ) {
+    super(message);
+    this.name = "GeminiGenerationError";
+    if (input.status !== undefined) {
+      this.status = input.status;
+    }
+    this.retryable = input.retryable ?? false;
+  }
+}
+
 type ValidationCategoryScores = NonNullable<ValidationReport["categoryScores"]>;
 
 export function createGeminiUnavailableAdapter(): PackGeneratorAdapter {
@@ -54,78 +71,186 @@ export function createGeminiAdapter(input: {
   readonly model: string;
   readonly endpoint?: string;
   readonly timeoutMs?: number;
+  readonly maxAttempts?: number;
+  readonly retryDelayMs?: number;
+  readonly fetchImpl?: typeof fetch;
 }): PackGeneratorAdapter {
   if (input.apiKey === undefined || input.apiKey.trim().length === 0) {
     return createGeminiUnavailableAdapter();
   }
   const apiKey = input.apiKey;
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const maxAttempts = Math.max(1, input.maxAttempts ?? 3);
 
   return {
     kind: "gemini",
     async generatePack(brief) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => {
-        controller.abort();
-      }, input.timeoutMs ?? 30_000);
-      const response = await fetch(
-        `${input.endpoint ?? "https://generativelanguage.googleapis.com/v1beta"}/models/${input.model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          signal: controller.signal,
-          headers: {
-            "content-type": "application/json"
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    text: [
-                      "Normalize this Frontier Forge adventure brief into JSON.",
-                      "Return only a JSON object with exactly these fields:",
-                      "title, premise, tone, playerLevel, targetRunMinutes.",
-                      "Keep numeric fields from the input unless they are missing.",
-                      canonicalJson(brief)
-                    ].join("\n")
-                  }
-                ]
-              }
-            ],
-            generationConfig: {
-              responseMimeType: "application/json"
-            }
-          })
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          return await generateGeminiPack({
+            apiKey,
+            brief,
+            fetchImpl,
+            model: input.model,
+            ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
+            ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
+          });
+        } catch (error) {
+          const shouldRetry =
+            attempt < maxAttempts &&
+            error instanceof GeminiGenerationError &&
+            error.retryable;
+          if (!shouldRetry) {
+            throw error;
+          }
+          await delay((input.retryDelayMs ?? 250) * attempt);
         }
-      ).finally(() => {
-        clearTimeout(timeout);
-      });
-
-      if (!response.ok) {
-        throw new Error(`Gemini generation failed with ${String(response.status)}.`);
       }
 
-      const payload = (await response.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = payload.candidates?.[0]?.content?.parts?.find((part) => typeof part.text === "string")?.text;
-      if (text === undefined) {
-        throw new Error("Gemini response did not include JSON text.");
-      }
-
-      const normalizedBrief = AdventureBriefSchema.parse(JSON.parse(text));
-      return ContentPackSchema.parse({
-        ...generateDeterministicPack(normalizedBrief),
-        provenance: {
-          provider: "gemini",
-          workflowVersion: `gemini-brief-compiler-v1:${input.model}`,
-          promptRegistryVersion: "frontier-forge-prompts@0.1.0",
-          generatedAt: new Date().toISOString()
-        }
-      });
+      throw new GeminiGenerationError("Gemini generation failed after retries.");
     }
   };
 }
+
+async function generateGeminiPack(input: {
+  readonly apiKey: string;
+  readonly brief: AdventureBrief;
+  readonly endpoint?: string;
+  readonly fetchImpl: typeof fetch;
+  readonly model: string;
+  readonly timeoutMs?: number;
+}): Promise<ContentPack> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    controller.abort();
+  }, input.timeoutMs ?? 30_000);
+
+  let response: Response;
+  try {
+    response = await input.fetchImpl(
+      `${input.endpoint ?? "https://generativelanguage.googleapis.com/v1beta"}/models/${input.model}:generateContent?key=${encodeURIComponent(input.apiKey)}`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: [
+                    "Normalize this Frontier Forge adventure brief into JSON.",
+                    "Return only a JSON object with exactly these fields:",
+                    "title, premise, tone, playerLevel, targetRunMinutes.",
+                    "Keep numeric fields from the input unless they are missing.",
+                    canonicalJson(input.brief)
+                  ].join("\n")
+                }
+              ]
+            }
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseJsonSchema: adventureBriefJsonSchema
+          }
+        })
+      }
+    );
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw new GeminiGenerationError("Gemini generation timed out.");
+    }
+    throw new GeminiGenerationError(
+      error instanceof Error ? error.message : "Gemini generation request failed.",
+      { retryable: true }
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (!response.ok) {
+    const retryable = response.status === 429 || response.status >= 500;
+    throw new GeminiGenerationError(
+      `Gemini generation failed with ${String(response.status)}.`,
+      { status: response.status, retryable }
+    );
+  }
+
+  const payload = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const text = payload.candidates?.[0]?.content?.parts?.find((part) => typeof part.text === "string")?.text;
+  if (text === undefined) {
+    throw new GeminiGenerationError("Gemini response did not include JSON text.");
+  }
+
+  let normalizedBrief: AdventureBrief;
+  try {
+    normalizedBrief = AdventureBriefSchema.parse(JSON.parse(text));
+  } catch (error) {
+    throw new GeminiGenerationError(
+      error instanceof SyntaxError
+        ? "Gemini response was not valid JSON."
+        : "Gemini response did not match the brief schema."
+    );
+  }
+
+  return ContentPackSchema.parse({
+    ...generateDeterministicPack(normalizedBrief),
+    provenance: {
+      provider: "gemini",
+      workflowVersion: `gemini-brief-compiler-v1:${input.model}`,
+      promptRegistryVersion: "frontier-forge-prompts@0.1.0",
+      generatedAt: new Date().toISOString()
+    }
+  });
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function delay(ms: number): Promise<void> {
+  return ms <= 0
+    ? Promise.resolve()
+    : new Promise((resolveDelay) => {
+        setTimeout(resolveDelay, ms);
+      });
+}
+
+const adventureBriefJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    title: {
+      type: "string",
+      minLength: 3
+    },
+    premise: {
+      type: "string",
+      minLength: 10
+    },
+    tone: {
+      type: "string",
+      minLength: 3
+    },
+    playerLevel: {
+      type: "integer",
+      minimum: 1,
+      maximum: 20
+    },
+    targetRunMinutes: {
+      type: "integer",
+      minimum: 30,
+      maximum: 240
+    }
+  },
+  required: ["title", "premise", "tone", "playerLevel", "targetRunMinutes"],
+  propertyOrdering: ["title", "premise", "tone", "playerLevel", "targetRunMinutes"]
+} as const;
 
 export function normalizeSlug(value: string): string {
   const slug = value
@@ -634,7 +759,7 @@ export function validateExportReadiness(input: {
     issues.push(issue("export.approval_required", "Export requires explicit human approval.", input.pack.packId));
   }
   if (input.simulationSummary === undefined) {
-    issues.push(issue("export.simulation_missing", "Export should include the latest simulation summary.", input.pack.packId, "warning"));
+    issues.push(issue("export.simulation_missing", "Export requires the latest simulation summary.", input.pack.packId));
   }
 
   const categoryScores = buildCategoryScores(issues);
