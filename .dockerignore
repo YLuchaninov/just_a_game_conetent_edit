@@ -1,0 +1,12 @@
+.git
+.idea
+.next
+coverage
+dist
+node_modules
+aidp-monitor
+.aidp/adapters
+*.log
+.env
+.env.local
+.env.*.local

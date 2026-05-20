@@ -1,0 +1,96 @@
+# Dependencies
+node_modules/
+**/node_modules/
+.pnpm-store/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Build output
+dist/
+build/
+out/
+**/dist/
+**/build/
+**/out/
+*.tsbuildinfo
+
+# Next.js
+.next/
+**/.next/
+
+# Turbo / tooling caches
+.turbo/
+**/.turbo/
+.cache/
+**/.cache/
+.eslintcache
+.stylelintcache
+
+# Tests, coverage, and proof artifacts
+coverage/
+**/coverage/
+test-results/
+**/test-results/
+playwright-report/
+**/playwright-report/
+artifacts/
+**/artifacts/
+blob-report/
+**/blob-report/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Local runtime data
+.data/
+data/
+tmp/
+temp/
+.tmp/
+.temp/
+storage/
+uploads/
+downloads/
+postgres_data/
+redis_data/
+minio_data/
+
+# Docker and local compose overrides
+compose.override.yaml
+docker-compose.override.yml
+
+# Deployment/tooling output
+.vercel/
+.netlify/
+
+# AIDP visualizer/local monitor cache is not product source
+aidp-monitor/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor/IDE local state
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+# Misc local archives and reports
+*.tgz
+*.tar
+*.tar.gz
+*.zip
+*.lcov

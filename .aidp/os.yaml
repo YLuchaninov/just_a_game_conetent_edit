@@ -1,0 +1,357 @@
+schema_version: 44
+package_version: "1.8.12"
+initialized: true
+
+# Runtime profile only. Not the live workflow mode.
+mode: Minimal
+runtime_profile: compact-strict-anti-drift
+
+project:
+  name: "Frontier Forge"
+  placeholder_values_present: false
+  description: "Authoring, generation, validation, simulation, and export platform for adventure-room JSON content packs."
+  repository_state: "local single-user alpha product-test system present; Gemini-backed product generation, test-only deterministic fixtures, validation, simulation, repair, approval, MinIO-backed export ZIP, API, editor graph UI, fixtures, Drizzle/PostgreSQL migrations, BullMQ queue boundary, Playwright E2E, and CI workflow exist"
+  primary_language_policy:
+    project_docs: "Russian is allowed for product and design documentation."
+    source_comments: "English only for code comments, TSDoc/JSDoc, TODO/FIXME/NOTE, SQL comments, generated API docs, and prompt comments."
+  excluded_paths:
+    - aidp-monitor/**
+    - aidp-monitor/
+    - .aidp.backup*/**
+    - .aidp.backup*
+
+paths:
+  root_docs:
+    - AGENTS.md
+  project_docs:
+    - docs/idea/blueprint.md
+    - docs/idea/documentation.md
+    - docs/idea/engineering.md
+  current_product_source_roots:
+    - apps/api
+    - apps/editor
+    - packages/schemas
+    - packages/generator-core
+    - packages/db
+    - packages/prompts
+    - packages/test-fixtures
+  planned_product_source_roots:
+    - apps/api
+    - apps/editor
+    - packages/schemas
+    - packages/generator-core
+    - packages/db
+    - packages/prompts
+    - packages/test-fixtures
+  planned_docs_roots:
+    - docs/ARCHITECTURE
+    - docs/ADR
+    - docs/API
+    - docs/CONTENT_SCHEMA
+    - docs/LANGGRAPH
+    - docs/EDITOR
+    - docs/VALIDATION
+    - docs/DATABASE
+    - docs/OPERATIONS
+    - docs/SECURITY
+    - docs/TESTING
+    - docs/RELEASES
+
+commands:
+  test: "pnpm test"
+  lint: "pnpm lint"
+  build: ""
+  typecheck: "pnpm typecheck"
+  dev: "pnpm dev"
+  install: "pnpm install"
+
+command_status:
+  package_manifest_present: true
+  runnable_project_commands_configured: true
+  reason: "pnpm workspace exists with lint, typecheck, test, build, product-test, Docker, API, editor, worker, product domain packages, Gemini generation adapter, deterministic test fixtures, validation, simulation, MinIO export, and fixtures."
+  documented_future_commands:
+    install: "pnpm install"
+    dev: "pnpm dev"
+    worker: "pnpm dev:worker"
+    db_migrate: "pnpm db:migrate"
+    lint: "eslint ."
+    typecheck: "tsc -b --pretty false"
+    test: "vitest run"
+    test_unit: "vitest run --project unit"
+    test_integration: "vitest run --project integration"
+    test_e2e: "playwright test"
+    build: "turbo build"
+    architecture_validation: "tsx scripts/validate-architecture.ts"
+    schema_validation: "tsx scripts/validate-schemas.ts"
+    fixture_validation: "tsx scripts/validate-fixtures.ts"
+    dependency_scan: "pnpm audit --audit-level high"
+
+runtime_baseline:
+  status: "local single-user alpha product-test system implemented with Drizzle/PostgreSQL migrations, pgvector smoke proof, BullMQ queue boundary, MinIO object storage, Gemini product generation requirement, repair, Playwright E2E, and CI workflow"
+  node: "Node.js 24 LTS"
+  package_manager: "pnpm via Corepack"
+  module_system: "ESM preferred"
+  typescript: "strict mode required"
+  api_framework: "Fastify is the current API framework; NestJS would require a later ADR"
+  frontend: "Next.js App Router recommended for full web app"
+  database: "PostgreSQL with pgvector"
+  async_jobs: "BullMQ with Redis"
+  object_storage: "MinIO in Docker Compose for cloud-independent product-test runtime"
+  ai_provider: "Gemini API key mode"
+  generation_model: "gemini-2.5-pro"
+  critic_model: "gemini-2.5-flash"
+  embedding_model: "gemini-embedding-001"
+  removed_ai_requirements:
+    - "LangSmith"
+    - "OpenAI API key"
+    - "Anthropic API key"
+
+routing:
+  lifecycle_modes:
+    - setup
+    - repair
+    - normal
+  work_routes:
+    - bootstrap
+    - micro-patch
+    - capability
+    - bugfix
+    - sweep
+    - audit
+    - docs-operator
+    - delivery
+  normal_requires_work_route: true
+
+item_states:
+  - planned
+  - ready
+  - active
+  - blocked
+  - done
+  - cancelled
+  - superseded
+  - archived
+
+risk_levels:
+  - low
+  - medium
+  - high
+
+approval_policy:
+  high_risk_requires_approval: true
+  approval_statuses:
+    - not-required
+    - required
+    - approved
+    - denied
+    - unknown
+
+planning_policy:
+  tool_native_planning_optional: true
+  aidp_native_planning_fallback_required: true
+  planning_is_phase_not_route: true
+  spec_artifact_is_observation_until_accepted: true
+  planning_state_owner: ".aidp/work.md"
+  allowed_sources:
+    - none
+    - AIDP-native
+    - tool-native
+    - external-spec
+    - unknown
+  allowed_statuses:
+    - absent
+    - observed
+    - accepted-for-this-item
+    - superseded
+    - rejected
+  planning_required_by_default_for_routes:
+    - bootstrap
+    - capability
+    - audit
+  planning_conditionally_required_for_routes:
+    - bugfix
+    - sweep
+    - docs-operator
+    - delivery
+
+read_only_check_policy:
+  enabled: true
+  command: ""
+  json_command: ""
+  strict_command: ""
+  read_only: true
+  writes_aidp: false
+  status: "not configured for this repository because aidp-monitor/ is excluded from project work"
+  exits:
+    pass: 0
+    warning_strict: 1
+    failure: 2
+  hard_failure_examples:
+    - product_writes_without_matching_active_item
+    - product_writes_under_non_product_route
+    - invalid_monitor_block
+    - proof_passed_without_proof_ref
+    - cleanup_done_or_retained_without_cleanup_ref
+    - capability_proof_passed_without_capability_proof_ref
+    - high_risk_without_approval
+
+monitor_contract:
+  enabled: true
+  visualizer_excluded_from_project: true
+  allowed_monitor_block_locations:
+    - .aidp/work.md
+    - .aidp/routes.md
+    - .aidp/blueprint.md
+    - .aidp/verification.md
+    - .aidp/history.md
+  projection_owner_rule: "Monitor-readable blocks are projections of owner-file truth, not proof and not a second canon."
+  current_dashboard_status: "not checked; aidp-monitor/ was intentionally not used during bootstrap"
+
+pre_write_work_state_policy:
+  enabled: true
+  product_source_config_test_writes_require_matching_active_item: true
+  verbal_promise_not_sufficient: true
+  active_item_mismatch_blocks_writes: true
+  system_repair_or_docs_operator_items_do_not_cover_product_writes_by_default: true
+  active_item_switch_must_be_recorded_in_work_md: true
+  minimum_active_item_fields:
+    - lifecycle_mode
+    - work_route
+    - route_phase
+    - item_status
+    - allowed_paths
+    - risk
+    - approval
+    - route_specific_proof
+    - cleanup_expectations
+
+work_memory_policy:
+  work_md_is_live_memory_not_archive: true
+  exactly_one_current_active_item_area: true
+  completed_detail_moves_to_history: true
+  multiple_latest_item_sections_are_repair_signal: true
+  done_active_item_requires_review_archive_or_delivery_reason: true
+
+context_manifest_policy:
+  enabled: true
+  owner: ".aidp/work.md"
+  refs_only: true
+  no_durable_truth_in_manifest: true
+  context_manifest_is_not_canon: true
+  required_for_routes:
+    - capability
+  conditionally_required_for_routes:
+    - bugfix
+    - sweep
+    - docs-operator
+    - delivery
+  not_required_for_routes:
+    - micro-patch
+  categories:
+    - implementation_refs
+    - verification_refs
+    - research_refs
+  required_ref_fields:
+    - ref
+    - reason
+  route_context_rule: "Curate refs before complex writes; do not dump unrelated repo context."
+
+finish_boundary_policy:
+  enabled: true
+  dirty_worktree_blocks_archive_without_explanation: true
+  done_active_item_requires_review_archive_or_delivery_reason: true
+  archived_requires_history_sync: true
+  awaiting_operator_review_prefers_ready_or_blocked: true
+
+subagent_delegation_policy:
+  enabled: true
+  output_is_observation_until_confirmed: true
+  terminal_status_required_when_subagent_used: true
+  promised_deliverable_must_be_verified: true
+
+blueprint_boundary_policy:
+  boundary_affecting_work_requires_blueprint_context: true
+  blueprint_context_owner: ".aidp/work.md"
+  durable_truth_owner: ".aidp/blueprint.md"
+  allowed_statuses:
+    - unchecked
+    - checked
+    - not-applicable
+    - gap
+    - stale
+    - unknown
+
+cleanup_policy:
+  track_test_artifacts_and_state_changes: true
+  cleanup_required_when_artifacts_or_state_created: true
+  record_even_if_artifact_deleted_before_close: true
+  monitor_warns_on_git_visible_temp_generated_artifacts_without_cleanup_tracking: true
+  clean_git_state_is_evidence_not_cleanup_record: true
+  temp_generated_artifact_indicators:
+    - tmp
+    - temp
+    - cache
+    - coverage
+    - dist
+    - build
+    - generated
+    - snapshot
+    - __pycache__
+    - .pytest_cache
+    - .mypy_cache
+    - .ruff_cache
+    - .next
+    - .turbo
+    - .parcel-cache
+    - "*.tmp"
+    - "*.temp"
+    - "*.log"
+  allowed_statuses:
+    - not-required
+    - required
+    - pending
+    - done
+    - retained
+    - unknown
+
+projection_statuses:
+  - current
+  - stale
+  - unknown
+  - invalid
+
+proof_statuses:
+  - not-required
+  - pending
+  - partial
+  - passed
+  - failed
+  - unavailable
+  - unknown
+
+capability_stage_statuses:
+  use_item_states: true
+
+capability_proof_statuses:
+  use_proof_statuses: true
+
+proof_policy:
+  route_specific_proof_required: true
+  planning_spec_state_required_when_route_requires_planning: true
+  blueprint_boundary_check_required: true
+  cleanup_gate_required_when_artifacts_or_state_created: true
+  item_done_requires_proof: true
+  product_writes_require_matching_active_item: true
+  archive_requires_history_sync: true
+  done_active_item_requires_review_or_archive_reason: true
+  awaiting_operator_review_uses_ready_or_blocked_status: true
+  monitor_projection_sync_required_when_enabled: true
+
+external_context_policy:
+  external_surfaces_are_observations_until_confirmed: true
+  surfaces:
+    - tool_native_plans
+    - spec_kit_outputs
+    - product_specs
+    - tickets
+    - prds
