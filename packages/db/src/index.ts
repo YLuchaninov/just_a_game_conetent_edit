@@ -61,6 +61,80 @@ export type RunRecord = {
   readonly error?: string;
 };
 
+export type GenerationFailureStage =
+  | "provider_transport"
+  | "provider_timeout"
+  | "provider_empty_output"
+  | "json_parse_failed"
+  | "schema_parse_failed"
+  | "content_validation_failed_before_repair"
+  | "repair_failed"
+  | "content_validation_failed_after_repair"
+  | "content_validation_failed_after_packid_rewrite"
+  | "persistence_failed";
+
+export type GenerationTraceIssue = {
+  readonly code: string;
+  readonly severity?: string;
+  readonly message: string;
+  readonly entityId?: string;
+  readonly path?: string;
+  readonly attempt?: number;
+};
+
+export type GenerationTraceAttempt = {
+  readonly attempt: number;
+  readonly stage?: string;
+  readonly stageAttempt?: number;
+  readonly startedAt: string;
+  readonly finishedAt?: string;
+  readonly providerStatus?: number;
+  readonly latencyMs?: number;
+  readonly promptHash?: string;
+  readonly promptExcerpt?: string;
+  readonly promptBytes?: number;
+  readonly responseHash?: string;
+  readonly responseExcerpt?: string;
+  readonly responseBytes?: number;
+  readonly inputHash?: string;
+  readonly outputHash?: string;
+  readonly checkpointId?: string;
+  readonly parseStatus?: "pending" | "pass" | "failed";
+  readonly schemaStatus?: "pending" | "pass" | "failed";
+  readonly validationStatus?: "pending" | "pass" | "failed";
+  readonly repairStatus?: "not_attempted" | "pass" | "failed";
+  readonly persistenceStatus?: "pending" | "pass" | "failed";
+  readonly failureStage?: GenerationFailureStage;
+  readonly failureKind?: string;
+  readonly message?: string;
+  readonly issues: readonly GenerationTraceIssue[];
+  readonly repairSummary: readonly string[];
+};
+
+export type GenerationTraceRecord = {
+  readonly id: string;
+  readonly runId: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly promptTemplateVersion: string;
+  readonly schemaVersion: string;
+  readonly settingsHash: string;
+  readonly projectContextHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly finalFailureStage?: GenerationFailureStage;
+  readonly finalMessage?: string;
+  readonly attempts: readonly GenerationTraceAttempt[];
+};
+
+export type GenerationCheckpointRecord = {
+  readonly id: string;
+  readonly runId: string;
+  readonly nodeName: string;
+  readonly state: unknown;
+  readonly createdAt: string;
+};
+
 export type ExportRecord = {
   readonly id: string;
   readonly packId: string;
@@ -123,6 +197,7 @@ export type ProductRepository = {
   getProject(projectId: string): Promise<ProjectRecord | undefined>;
   saveProject(project: ProjectRecord): Promise<ProjectRecord>;
   updateProject(projectId: string, update: ProjectRecordUpdate): Promise<ProjectRecord>;
+  deleteProject(projectId: string): Promise<ProjectDeletionResult>;
   listPacks(projectId?: string): Promise<readonly PackRecord[]>;
   getPack(packId: string): Promise<PackRecord | undefined>;
   savePack(pack: PackRecord): Promise<PackRecord>;
@@ -133,6 +208,10 @@ export type ProductRepository = {
   updateRun(runId: string, update: RunRecordUpdate): Promise<RunRecord>;
   listRuns(packId?: string): Promise<readonly RunRecord[]>;
   getRun(runId: string): Promise<RunRecord | undefined>;
+  saveGenerationCheckpoint(checkpoint: GenerationCheckpointRecord): Promise<GenerationCheckpointRecord>;
+  listGenerationCheckpoints(runId: string): Promise<readonly GenerationCheckpointRecord[]>;
+  saveGenerationTrace(trace: GenerationTraceRecord): Promise<GenerationTraceRecord>;
+  getGenerationTrace(runId: string): Promise<GenerationTraceRecord | undefined>;
   saveExport(record: ExportRecord): Promise<ExportRecord>;
   listExports(packId?: string): Promise<readonly ExportRecord[]>;
   getExport(exportId: string): Promise<ExportRecord | undefined>;
@@ -147,6 +226,13 @@ export type ProjectRecordUpdate = {
   readonly worldBible?: string;
   readonly styleBible?: string;
   readonly updatedAt?: string;
+};
+
+export type ProjectDeletionResult = {
+  readonly projectId: string;
+  readonly packIds: readonly string[];
+  readonly runIds: readonly string[];
+  readonly exportStorageKeys: readonly string[];
 };
 
 export type PackRecordUpdate = {
@@ -174,6 +260,8 @@ export function createInMemoryProductRepository(now = () => new Date()): Product
   const packs = new Map<string, PackRecord>();
   const versions = new Map<string, PackVersionRecord[]>();
   const runs = new Map<string, RunRecord>();
+  const generationTraces = new Map<string, GenerationTraceRecord>();
+  const generationCheckpoints = new Map<string, GenerationCheckpointRecord[]>();
   const exports = new Map<string, ExportRecord>();
   const approvals = new Map<string, ApprovalRecord[]>();
   const auditEvents: AuditEventRecord[] = [];
@@ -226,6 +314,42 @@ export function createInMemoryProductRepository(now = () => new Date()): Product
       };
       projects.set(projectId, next);
       return next;
+    },
+    async deleteProject(projectId) {
+      if (!projects.has(projectId)) {
+        throw new Error(`Project ${projectId} was not found.`);
+      }
+      const packIds = [...packs.values()]
+        .filter((pack) => pack.projectId === projectId)
+        .map((pack) => pack.id);
+      const runIds = [...runs.values()]
+        .filter((run) => run.packId !== undefined && packIds.includes(run.packId))
+        .map((run) => run.id);
+      const exportStorageKeys = [...exports.values()]
+        .filter((record) => packIds.includes(record.packId))
+        .map((record) => record.storageKey);
+
+      projects.delete(projectId);
+      for (const packId of packIds) {
+        packs.delete(packId);
+        versions.delete(packId);
+        approvals.delete(packId);
+      }
+      for (const runId of runIds) {
+        runs.delete(runId);
+        generationTraces.delete(runId);
+        generationCheckpoints.delete(runId);
+      }
+      for (const exportId of [...exports.values()].filter((record) => packIds.includes(record.packId)).map((record) => record.id)) {
+        exports.delete(exportId);
+      }
+      for (let index = auditEvents.length - 1; index >= 0; index -= 1) {
+        const event = auditEvents[index];
+        if (event?.entityId === projectId || (event?.entityId !== undefined && packIds.includes(event.entityId))) {
+          auditEvents.splice(index, 1);
+        }
+      }
+      return { projectId, packIds, runIds, exportStorageKeys };
     },
     async listPacks(projectId) {
       const values = [...packs.values()];
@@ -324,6 +448,22 @@ export function createInMemoryProductRepository(now = () => new Date()): Product
     },
     async getRun(runId) {
       return runs.get(runId);
+    },
+    async saveGenerationCheckpoint(checkpoint) {
+      const list = generationCheckpoints.get(checkpoint.runId) ?? [];
+      list.push(checkpoint);
+      generationCheckpoints.set(checkpoint.runId, list);
+      return checkpoint;
+    },
+    async listGenerationCheckpoints(runId) {
+      return generationCheckpoints.get(runId) ?? [];
+    },
+    async saveGenerationTrace(trace) {
+      generationTraces.set(trace.runId, trace);
+      return trace;
+    },
+    async getGenerationTrace(runId) {
+      return generationTraces.get(runId);
     },
     async saveExport(record) {
       exports.set(record.id, record);

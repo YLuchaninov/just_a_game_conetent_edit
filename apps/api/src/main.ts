@@ -31,8 +31,8 @@ const generator =
   env.NODE_ENV === "test"
     ? {
         kind: "deterministic" as const,
-        generatePack(brief: Parameters<typeof generateDeterministicPack>[0]) {
-          return Promise.resolve(generateDeterministicPack(brief));
+        generatePack(brief: Parameters<typeof generateDeterministicPack>[0], context?: { readonly settings?: Parameters<typeof generateDeterministicPack>[1] }) {
+          return Promise.resolve(generateDeterministicPack(brief, context?.settings));
         }
       }
     : createGeminiAdapter({

@@ -1,10 +1,29 @@
 import {
+  Annotation,
+  END,
+  START,
+  StateGraph
+} from "@langchain/langgraph";
+
+import {
   AdventureBriefSchema,
   CONTENT_PACK_SCHEMA_VERSION,
+  ClaimSchema,
+  ClueSchema,
   ContentPackSchema,
+  CrisisSchema,
+  EnvironmentPropSchema,
+  FinalOutcomeSchema,
+  GenerationSettingsSchema,
+  GraphEdgeSchema,
+  MapNodeSchema,
+  NodeActivitySchema,
+  RecapAtomSchema,
+  StoryBadgeSchema,
   type AdventureBrief,
   type ContentPack,
   type ExportManifest,
+  type GenerationSettings,
   type SimulationSummary,
   type ValidationIssue,
   type ValidationReport
@@ -31,16 +50,158 @@ export function asBrandedId<Brand extends string>(
 
 export type PackGeneratorAdapter = {
   readonly kind: "deterministic" | "gemini";
-  generatePack(brief: AdventureBrief): Promise<ContentPack>;
+  generatePack(brief: AdventureBrief, context?: GenerationContext): Promise<ContentPack>;
+  generateGraphScaffold?(brief: AdventureBrief, context?: GenerationContext): Promise<GraphScaffold>;
+  generateEvidenceLayer?(brief: AdventureBrief, scaffold: GraphScaffold, context?: GenerationContext): Promise<EvidenceLayer>;
+  generateResolutionLayer?(brief: AdventureBrief, scaffold: GraphScaffold, evidence: EvidenceLayer, context?: GenerationContext): Promise<ResolutionLayer>;
+};
+
+const GEMINI_VALIDATION_CONTRACT = [
+  "Validation contract:",
+  "- Every activity must emit at least one recap effect that targets an existing recapAtom id.",
+  "- Every option failureEffects list must include progress: threat, unlockNode, costlyProgress, advanceTime, enemyMoves, or finaleModifier.",
+  "- Every conflict activity must include at least one non-force option approach and at least one environment prop.",
+  "- Every claim must be granted by an addClaim effect and affect at least one final outcome.",
+  "- Every clue must support at least one existing claim, and each claim sourceClueIds entry must exist.",
+  "- Final outcome requiredClaimIds and recapAtomIds must reference existing claims and recap atoms.",
+  "- Story badge ids should use semantic badge_ ids.",
+  "- Prefer fixing references and design blockers over adding disconnected filler content."
+].join("\n");
+
+export type GenerationFailureKind =
+  | "transport"
+  | "json_parse"
+  | "schema_invalid"
+  | "missing_output"
+  | "content_validation"
+  | "timeout";
+
+export type GenerationAttemptFeedback = {
+  readonly attempt: number;
+  readonly failureKind: GenerationFailureKind;
+  readonly message: string;
+  readonly issueCodes?: readonly string[];
+  readonly issueMessages?: readonly string[];
+};
+
+export type GenerationProviderTraceSink = {
+  readonly recordProviderRequest?: (event: {
+    readonly prompt: string;
+    readonly model: string;
+    readonly promptTemplateVersion: string;
+    readonly schemaVersion: string;
+  }) => void;
+  readonly recordProviderResponse?: (event: {
+    readonly status: number;
+    readonly ok: boolean;
+    readonly latencyMs: number;
+    readonly responseText: string;
+  }) => void;
+  readonly recordProviderParse?: (event: {
+    readonly stage: "missing_output" | "json_parse_failed" | "schema_parse_failed" | "schema_passed";
+    readonly message: string;
+    readonly candidateText?: string;
+  }) => void;
+};
+
+export type GenerationContext = {
+  readonly settings?: GenerationSettings;
+  readonly project?: {
+    readonly id: string;
+    readonly name: string;
+    readonly worldBible: string;
+    readonly styleBible: string;
+  };
+  readonly attemptFeedback?: readonly GenerationAttemptFeedback[];
+  readonly maxProviderAttempts?: number;
+  readonly trace?: GenerationProviderTraceSink;
+};
+
+export type GenerationStage =
+  | "initialize_context"
+  | "graph_scaffold"
+  | "graph_scaffold_validation"
+  | "graph_scaffold_repair"
+  | "evidence"
+  | "evidence_validation"
+  | "evidence_repair"
+  | "resolution"
+  | "assemble_content_pack"
+  | "final_validation"
+  | "final_repair"
+  | "pack_id_normalization"
+  | "persist_pack_version";
+
+export type GraphScaffold = {
+  readonly packId: string;
+  readonly title: string;
+  readonly brief: AdventureBrief;
+  readonly crisis: ContentPack["crisis"];
+  readonly nodes: ContentPack["nodes"];
+  readonly edges: ContentPack["edges"];
+  readonly roughStoryBeats: readonly string[];
+};
+
+export type EvidenceLayer = {
+  readonly activities: ContentPack["activities"];
+  readonly environmentProps: ContentPack["environmentProps"];
+  readonly clues: ContentPack["clues"];
+  readonly claims: ContentPack["claims"];
+};
+
+export type ResolutionLayer = {
+  readonly finalOutcomes: ContentPack["finalOutcomes"];
+  readonly recapAtoms: ContentPack["recapAtoms"];
+  readonly storyBadges: ContentPack["storyBadges"];
+};
+
+export type GenerationStageSummary = {
+  readonly stage: GenerationStage;
+  readonly status: "pending" | "succeeded" | "repaired" | "failed";
+  readonly attemptCount: number;
+  readonly issueCodes: readonly string[];
+  readonly repairApplied: boolean;
+  readonly message: string;
+  readonly checkpointId?: string;
+};
+
+export type StagedGenerationState = {
+  readonly brief: AdventureBrief;
+  readonly settings: GenerationSettings;
+  readonly project?: GenerationContext["project"];
+  readonly provider: "deterministic" | "gemini";
+  readonly scaffold?: GraphScaffold;
+  readonly evidence?: EvidenceLayer;
+  readonly resolution?: ResolutionLayer;
+  readonly pack?: ContentPack;
+  readonly stageSummaries: readonly GenerationStageSummary[];
+  readonly attemptFeedback: readonly GenerationAttemptFeedback[];
+  readonly repairSummary: readonly string[];
+  readonly checkpointIds: readonly string[];
+};
+
+export type StagedGenerationEvent = {
+  readonly stage: GenerationStage;
+  readonly status: GenerationStageSummary["status"];
+  readonly attempt: number;
+  readonly message: string;
+  readonly state: StagedGenerationState;
+  readonly issues?: readonly ValidationIssue[];
+  readonly repairSummary?: readonly string[];
 };
 
 export class GeminiGenerationError extends Error {
   readonly status?: number;
   readonly retryable: boolean;
+  readonly failureKind: GenerationFailureKind;
 
   constructor(
     message: string,
-    input: { readonly status?: number; readonly retryable?: boolean } = {}
+    input: {
+      readonly status?: number;
+      readonly retryable?: boolean;
+      readonly failureKind?: GenerationFailureKind;
+    } = {}
   ) {
     super(message);
     this.name = "GeminiGenerationError";
@@ -48,6 +209,7 @@ export class GeminiGenerationError extends Error {
       this.status = input.status;
     }
     this.retryable = input.retryable ?? false;
+    this.failureKind = input.failureKind ?? "transport";
   }
 }
 
@@ -80,11 +242,12 @@ export function createGeminiAdapter(input: {
   }
   const apiKey = input.apiKey;
   const fetchImpl = input.fetchImpl ?? fetch;
-  const maxAttempts = Math.max(1, input.maxAttempts ?? 3);
 
   return {
     kind: "gemini",
-    async generatePack(brief) {
+    async generatePack(brief, context) {
+      const maxAttempts = Math.max(1, context?.maxProviderAttempts ?? input.maxAttempts ?? 3);
+      const attemptFeedback: GenerationAttemptFeedback[] = [...(context?.attemptFeedback ?? [])];
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
           return await generateGeminiPack({
@@ -92,6 +255,11 @@ export function createGeminiAdapter(input: {
             brief,
             fetchImpl,
             model: input.model,
+            ...(context === undefined
+              ? attemptFeedback.length === 0
+                ? {}
+                : { context: { attemptFeedback } }
+              : { context: { ...context, attemptFeedback } }),
             ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
             ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
           });
@@ -103,11 +271,52 @@ export function createGeminiAdapter(input: {
           if (!shouldRetry) {
             throw error;
           }
+          attemptFeedback.push({
+            attempt,
+            failureKind: error.failureKind,
+            message: error.message
+          });
           await delay((input.retryDelayMs ?? 250) * attempt);
         }
       }
 
       throw new GeminiGenerationError("Gemini generation failed after retries.");
+    },
+    async generateGraphScaffold(brief, context) {
+      return generateGeminiGraphScaffold({
+        apiKey,
+        brief,
+        fetchImpl,
+        model: input.model,
+        ...(context === undefined ? {} : { context }),
+        ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
+      });
+    },
+    async generateEvidenceLayer(brief, scaffold, context) {
+      return generateGeminiEvidenceLayer({
+        apiKey,
+        brief,
+        scaffold,
+        fetchImpl,
+        model: input.model,
+        ...(context === undefined ? {} : { context }),
+        ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
+      });
+    },
+    async generateResolutionLayer(brief, scaffold, evidence, context) {
+      return generateGeminiResolutionLayer({
+        apiKey,
+        brief,
+        scaffold,
+        evidence,
+        fetchImpl,
+        model: input.model,
+        ...(context === undefined ? {} : { context }),
+        ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
+      });
     }
   };
 }
@@ -115,6 +324,7 @@ export function createGeminiAdapter(input: {
 async function generateGeminiPack(input: {
   readonly apiKey: string;
   readonly brief: AdventureBrief;
+  readonly context?: GenerationContext;
   readonly endpoint?: string;
   readonly fetchImpl: typeof fetch;
   readonly model: string;
@@ -123,9 +333,35 @@ async function generateGeminiPack(input: {
   const controller = new AbortController();
   const timeout = setTimeout(() => {
     controller.abort();
-  }, input.timeoutMs ?? 30_000);
+  }, input.timeoutMs ?? 90_000);
+  const prompt = [
+    "Generate a complete Frontier Forge adventure ContentPack as JSON.",
+    "Return only one JSON object. Do not include markdown or commentary.",
+    "All ids must match ^[a-z][a-z0-9_-]*$ and be internally consistent.",
+    "Use the generation settings as product constraints. If counts conflict with playability, keep playability and validation first.",
+    "Create a playable graph with the requested target node count where possible, exactly one start node, at least one finale node, and reachable paths.",
+    "Include activities, clues, claims, final outcomes, recap atoms, and environment props that pass schema/reference/design validation.",
+    GEMINI_VALIDATION_CONTRACT,
+    "Preserve the input brief values exactly in the brief field.",
+    "Brief:",
+    canonicalJson(input.brief),
+    "Generation settings:",
+    canonicalJson(input.context?.settings ?? GenerationSettingsSchema.parse({})),
+    "Project context:",
+    canonicalJson(input.context?.project ?? {}),
+    "Previous attempt feedback:",
+    canonicalJson(input.context?.attemptFeedback ?? []),
+    "If previous attempt feedback is present, fix those blockers specifically while preserving the brief, settings, and project context."
+  ].join("\n");
+  input.context?.trace?.recordProviderRequest?.({
+    prompt,
+    model: input.model,
+    promptTemplateVersion: "gemini-content-pack-v1",
+    schemaVersion: CONTENT_PACK_SCHEMA_VERSION
+  });
 
   let response: Response;
+  const requestStartedAt = Date.now();
   try {
     response = await input.fetchImpl(
       `${input.endpoint ?? "https://generativelanguage.googleapis.com/v1beta"}/models/${input.model}:generateContent?key=${encodeURIComponent(input.apiKey)}`,
@@ -141,72 +377,363 @@ async function generateGeminiPack(input: {
               role: "user",
               parts: [
                 {
-                  text: [
-                    "Normalize this Frontier Forge adventure brief into JSON.",
-                    "Return only a JSON object with exactly these fields:",
-                    "title, premise, tone, playerLevel, targetRunMinutes.",
-                    "Keep numeric fields from the input unless they are missing.",
-                    canonicalJson(input.brief)
-                  ].join("\n")
+                  text: prompt
                 }
               ]
             }
           ],
           generationConfig: {
             responseMimeType: "application/json",
-            responseJsonSchema: adventureBriefJsonSchema
+            responseJsonSchema: contentPackJsonSchema
           }
         })
       }
     );
   } catch (error) {
     if (isAbortError(error)) {
-      throw new GeminiGenerationError("Gemini generation timed out.");
+      throw new GeminiGenerationError("Gemini generation timed out.", {
+        failureKind: "timeout",
+        retryable: true
+      });
     }
     throw new GeminiGenerationError(
       error instanceof Error ? error.message : "Gemini generation request failed.",
-      { retryable: true }
+      { failureKind: "transport", retryable: true }
     );
   } finally {
     clearTimeout(timeout);
   }
 
+  const responseText = await response.text();
+  input.context?.trace?.recordProviderResponse?.({
+    status: response.status,
+    ok: response.ok,
+    latencyMs: Date.now() - requestStartedAt,
+    responseText
+  });
+
   if (!response.ok) {
     const retryable = response.status === 429 || response.status >= 500;
     throw new GeminiGenerationError(
       `Gemini generation failed with ${String(response.status)}.`,
-      { status: response.status, retryable }
+      { status: response.status, failureKind: "transport", retryable }
     );
   }
 
-  const payload = (await response.json()) as {
+  let payload: {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   };
+  try {
+    payload = JSON.parse(responseText) as typeof payload;
+  } catch {
+    input.context?.trace?.recordProviderParse?.({
+      stage: "json_parse_failed",
+      message: "Gemini provider response envelope was not valid JSON.",
+      candidateText: responseText
+    });
+    throw new GeminiGenerationError("Gemini provider response envelope was not valid JSON.", {
+      failureKind: "json_parse",
+      retryable: true
+    });
+  }
   const text = payload.candidates?.[0]?.content?.parts?.find((part) => typeof part.text === "string")?.text;
   if (text === undefined) {
-    throw new GeminiGenerationError("Gemini response did not include JSON text.");
+    input.context?.trace?.recordProviderParse?.({
+      stage: "missing_output",
+      message: "Gemini response did not include JSON text.",
+      candidateText: responseText
+    });
+    throw new GeminiGenerationError("Gemini response did not include JSON text.", {
+      failureKind: "missing_output",
+      retryable: true
+    });
   }
 
-  let normalizedBrief: AdventureBrief;
+  let generatedPack: ContentPack;
   try {
-    normalizedBrief = AdventureBriefSchema.parse(JSON.parse(text));
+    generatedPack = ContentPackSchema.parse(JSON.parse(text));
   } catch (error) {
+    input.context?.trace?.recordProviderParse?.({
+      stage: error instanceof SyntaxError ? "json_parse_failed" : "schema_parse_failed",
+      message: error instanceof SyntaxError
+        ? "Gemini response was not valid JSON."
+        : "Gemini response did not match the content pack schema.",
+      candidateText: text
+    });
     throw new GeminiGenerationError(
       error instanceof SyntaxError
         ? "Gemini response was not valid JSON."
-        : "Gemini response did not match the brief schema."
+        : "Gemini response did not match the content pack schema.",
+      {
+        failureKind: error instanceof SyntaxError ? "json_parse" : "schema_invalid",
+        retryable: true
+      }
     );
   }
+  input.context?.trace?.recordProviderParse?.({
+    stage: "schema_passed",
+    message: "Gemini response parsed and matched ContentPackSchema.",
+    candidateText: text
+  });
 
   return ContentPackSchema.parse({
-    ...generateDeterministicPack(normalizedBrief),
+    ...generatedPack,
+    schemaVersion: CONTENT_PACK_SCHEMA_VERSION,
+    brief: input.brief,
     provenance: {
       provider: "gemini",
-      workflowVersion: `gemini-brief-compiler-v1:${input.model}`,
+      workflowVersion: `gemini-content-pack-v1:${input.model}`,
       promptRegistryVersion: "frontier-forge-prompts@0.1.0",
       generatedAt: new Date().toISOString()
     }
   });
+}
+
+async function generateGeminiGraphScaffold(input: {
+  readonly apiKey: string;
+  readonly brief: AdventureBrief;
+  readonly context?: GenerationContext;
+  readonly endpoint?: string;
+  readonly fetchImpl: typeof fetch;
+  readonly model: string;
+  readonly timeoutMs?: number;
+}): Promise<GraphScaffold> {
+  const prompt = [
+    "Generate only the Frontier Forge graph scaffold as JSON.",
+    "Return one JSON object with packId, title, brief, crisis, nodes, edges, and roughStoryBeats.",
+    "Do not include activities, clues, claims, final outcomes, recaps, or badges in this stage.",
+    "The graph must have exactly one start node, at least one finale node, valid edge references, reachable nodes, and no non-finale dead ends.",
+    "All ids must match ^[a-z][a-z0-9_-]*$.",
+    "Brief:",
+    canonicalJson(input.brief),
+    "Generation settings:",
+    canonicalJson(input.context?.settings ?? GenerationSettingsSchema.parse({})),
+    "Project context:",
+    canonicalJson(input.context?.project ?? {}),
+    "Previous attempt feedback:",
+    canonicalJson(input.context?.attemptFeedback ?? [])
+  ].join("\n");
+
+  return callGeminiStructuredJson({
+    ...input,
+    prompt,
+    promptTemplateVersion: "gemini-stage-scaffold-v1",
+    responseJsonSchema: graphScaffoldJsonSchema,
+    parse: parseGraphScaffold
+  });
+}
+
+async function generateGeminiEvidenceLayer(input: {
+  readonly apiKey: string;
+  readonly brief: AdventureBrief;
+  readonly scaffold: GraphScaffold;
+  readonly context?: GenerationContext;
+  readonly endpoint?: string;
+  readonly fetchImpl: typeof fetch;
+  readonly model: string;
+  readonly timeoutMs?: number;
+}): Promise<EvidenceLayer> {
+  const prompt = [
+    "Generate only the Frontier Forge evidence layer as JSON.",
+    "Return one JSON object with activities, environmentProps, clues, and claims.",
+    "Use only node ids from the validated scaffold. Do not create nodes, edges, finales, recaps, or badges in this stage.",
+    GEMINI_VALIDATION_CONTRACT,
+    "Every activity must reference an existing scaffold node. Every clue must support a claim. Every claim must be granted by an addClaim effect.",
+    "Brief:",
+    canonicalJson(input.brief),
+    "Generation settings:",
+    canonicalJson(input.context?.settings ?? GenerationSettingsSchema.parse({})),
+    "Validated scaffold:",
+    canonicalJson(input.scaffold),
+    "Project context:",
+    canonicalJson(input.context?.project ?? {}),
+    "Previous attempt feedback:",
+    canonicalJson(input.context?.attemptFeedback ?? [])
+  ].join("\n");
+
+  return callGeminiStructuredJson({
+    ...input,
+    prompt,
+    promptTemplateVersion: "gemini-stage-evidence-v1",
+    responseJsonSchema: evidenceLayerJsonSchema,
+    parse: parseEvidenceLayer
+  });
+}
+
+async function generateGeminiResolutionLayer(input: {
+  readonly apiKey: string;
+  readonly brief: AdventureBrief;
+  readonly scaffold: GraphScaffold;
+  readonly evidence: EvidenceLayer;
+  readonly context?: GenerationContext;
+  readonly endpoint?: string;
+  readonly fetchImpl: typeof fetch;
+  readonly model: string;
+  readonly timeoutMs?: number;
+}): Promise<ResolutionLayer> {
+  const prompt = [
+    "Generate only the Frontier Forge resolution layer as JSON.",
+    "Return one JSON object with finalOutcomes, recapAtoms, and storyBadges.",
+    "Use only claim ids from the validated evidence layer. Recap ids must exist before final outcomes cite them.",
+    "Create at least three final outcomes even if settings requested fewer; validation and playability win.",
+    "Every activity trigger should have a recap atom where possible.",
+    "Brief:",
+    canonicalJson(input.brief),
+    "Generation settings:",
+    canonicalJson(input.context?.settings ?? GenerationSettingsSchema.parse({})),
+    "Validated scaffold:",
+    canonicalJson(input.scaffold),
+    "Validated evidence:",
+    canonicalJson(input.evidence),
+    "Project context:",
+    canonicalJson(input.context?.project ?? {}),
+    "Previous attempt feedback:",
+    canonicalJson(input.context?.attemptFeedback ?? [])
+  ].join("\n");
+
+  return callGeminiStructuredJson({
+    ...input,
+    prompt,
+    promptTemplateVersion: "gemini-stage-resolution-v1",
+    responseJsonSchema: resolutionLayerJsonSchema,
+    parse: parseResolutionLayer
+  });
+}
+
+async function callGeminiStructuredJson<T>(input: {
+  readonly apiKey: string;
+  readonly prompt: string;
+  readonly promptTemplateVersion: string;
+  readonly responseJsonSchema: unknown;
+  readonly parse: (candidate: unknown) => T;
+  readonly context?: GenerationContext;
+  readonly endpoint?: string;
+  readonly fetchImpl: typeof fetch;
+  readonly model: string;
+  readonly timeoutMs?: number;
+}): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    controller.abort();
+  }, input.timeoutMs ?? 90_000);
+  input.context?.trace?.recordProviderRequest?.({
+    prompt: input.prompt,
+    model: input.model,
+    promptTemplateVersion: input.promptTemplateVersion,
+    schemaVersion: CONTENT_PACK_SCHEMA_VERSION
+  });
+
+  let response: Response;
+  const requestStartedAt = Date.now();
+  try {
+    response = await input.fetchImpl(
+      `${input.endpoint ?? "https://generativelanguage.googleapis.com/v1beta"}/models/${input.model}:generateContent?key=${encodeURIComponent(input.apiKey)}`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: input.prompt }]
+            }
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseJsonSchema: input.responseJsonSchema
+          }
+        })
+      }
+    );
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw new GeminiGenerationError("Gemini generation timed out.", {
+        failureKind: "timeout",
+        retryable: true
+      });
+    }
+    throw new GeminiGenerationError(
+      error instanceof Error ? error.message : "Gemini generation request failed.",
+      { failureKind: "transport", retryable: true }
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const responseText = await response.text();
+  input.context?.trace?.recordProviderResponse?.({
+    status: response.status,
+    ok: response.ok,
+    latencyMs: Date.now() - requestStartedAt,
+    responseText
+  });
+
+  if (!response.ok) {
+    const retryable = response.status === 429 || response.status >= 500;
+    throw new GeminiGenerationError(`Gemini generation failed with ${String(response.status)}.`, {
+      status: response.status,
+      failureKind: "transport",
+      retryable
+    });
+  }
+
+  let payload: { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+  try {
+    payload = JSON.parse(responseText) as typeof payload;
+  } catch {
+    input.context?.trace?.recordProviderParse?.({
+      stage: "json_parse_failed",
+      message: "Gemini provider response envelope was not valid JSON.",
+      candidateText: responseText
+    });
+    throw new GeminiGenerationError("Gemini provider response envelope was not valid JSON.", {
+      failureKind: "json_parse",
+      retryable: true
+    });
+  }
+
+  const text = payload.candidates?.[0]?.content?.parts?.find((part) => typeof part.text === "string")?.text;
+  if (text === undefined) {
+    input.context?.trace?.recordProviderParse?.({
+      stage: "missing_output",
+      message: "Gemini response did not include JSON text.",
+      candidateText: responseText
+    });
+    throw new GeminiGenerationError("Gemini response did not include JSON text.", {
+      failureKind: "missing_output",
+      retryable: true
+    });
+  }
+
+  try {
+    const parsed = input.parse(JSON.parse(text));
+    input.context?.trace?.recordProviderParse?.({
+      stage: "schema_passed",
+      message: "Gemini staged response parsed and matched the stage schema.",
+      candidateText: text
+    });
+    return parsed;
+  } catch (error) {
+    input.context?.trace?.recordProviderParse?.({
+      stage: error instanceof SyntaxError ? "json_parse_failed" : "schema_parse_failed",
+      message: error instanceof SyntaxError
+        ? "Gemini response was not valid JSON."
+        : "Gemini response did not match the staged schema.",
+      candidateText: text
+    });
+    throw new GeminiGenerationError(
+      error instanceof SyntaxError
+        ? "Gemini response was not valid JSON."
+        : "Gemini response did not match the staged schema.",
+      {
+        failureKind: error instanceof SyntaxError ? "json_parse" : "schema_invalid",
+        retryable: true
+      }
+    );
+  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -252,6 +779,322 @@ const adventureBriefJsonSchema = {
   propertyOrdering: ["title", "premise", "tone", "playerLevel", "targetRunMinutes"]
 } as const;
 
+const effectJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    type: {
+      type: "string",
+      enum: [
+        "threat",
+        "unlockNode",
+        "unlockClue",
+        "addClaim",
+        "recap",
+        "finaleModifier",
+        "costlyProgress",
+        "advanceTime",
+        "enemyMoves"
+      ]
+    },
+    targetId: { type: "string" },
+    value: { type: "integer" },
+    text: { type: "string" }
+  },
+  required: ["type"]
+} as const;
+
+const contentPackJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    schemaVersion: { type: "string", enum: [CONTENT_PACK_SCHEMA_VERSION] },
+    packId: { type: "string" },
+    title: { type: "string" },
+    brief: adventureBriefJsonSchema,
+    crisis: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string" },
+        title: { type: "string" },
+        threat: { type: "string" },
+        clock: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            current: { type: "integer" },
+            max: { type: "integer" }
+          },
+          required: ["current", "max"]
+        },
+        stakes: { type: "array", items: { type: "string" } }
+      },
+      required: ["id", "title", "threat", "clock", "stakes"]
+    },
+    nodes: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          title: { type: "string" },
+          kind: { type: "string", enum: ["start", "investigation", "conflict", "finale"] },
+          description: { type: "string" }
+        },
+        required: ["id", "title", "kind", "description"]
+      }
+    },
+    edges: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          from: { type: "string" },
+          to: { type: "string" },
+          condition: { type: "string" }
+        },
+        required: ["from", "to"]
+      }
+    },
+    activities: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          nodeId: { type: "string" },
+          type: { type: "string", enum: ["investigation", "social", "conflict", "travel", "finale"] },
+          title: { type: "string" },
+          stake: { type: "string" },
+          actor: { type: "string" },
+          environmentPropIds: { type: "array", items: { type: "string" } },
+          options: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                id: { type: "string" },
+                label: { type: "string" },
+                approach: { type: "string", enum: ["force", "social", "stealth", "technical", "exploration"] },
+                check: { type: "string" },
+                successEffects: { type: "array", items: effectJsonSchema },
+                failureEffects: { type: "array", items: effectJsonSchema }
+              },
+              required: ["id", "label", "approach", "successEffects", "failureEffects"]
+            }
+          }
+        },
+        required: ["id", "nodeId", "type", "title", "stake", "actor", "environmentPropIds", "options"]
+      }
+    },
+    environmentProps: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          nodeId: { type: "string" },
+          kind: {
+            type: "string",
+            enum: [
+              "cover",
+              "throwable",
+              "breakable",
+              "hazard",
+              "mechanism",
+              "high_ground",
+              "darkness",
+              "ritual_object",
+              "resource_cache",
+              "npc_objective",
+              "escape_route",
+              "unstable_structure"
+            ]
+          },
+          title: { type: "string" },
+          stateTransitions: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                from: { type: "string" },
+                to: { type: "string" },
+                trigger: { type: "string" },
+                effect: { type: "string" }
+              },
+              required: ["from", "to", "trigger", "effect"]
+            }
+          }
+        },
+        required: ["id", "nodeId", "kind", "title", "stateTransitions"]
+      }
+    },
+    clues: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          title: { type: "string" },
+          reveals: { type: "string" },
+          supportsClaimIds: { type: "array", items: { type: "string" } }
+        },
+        required: ["id", "title", "reveals", "supportsClaimIds"]
+      }
+    },
+    claims: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          title: { type: "string" },
+          statement: { type: "string" },
+          sourceClueIds: { type: "array", items: { type: "string" } }
+        },
+        required: ["id", "title", "statement", "sourceClueIds"]
+      }
+    },
+    finalOutcomes: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          title: { type: "string" },
+          requiredClaimIds: { type: "array", items: { type: "string" } },
+          consequenceLevel: { type: "string", enum: ["best", "mixed", "costly"] },
+          recapAtomIds: { type: "array", items: { type: "string" } },
+          summary: { type: "string" }
+        },
+        required: ["id", "title", "requiredClaimIds", "consequenceLevel", "recapAtomIds", "summary"]
+      }
+    },
+    recapAtoms: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          trigger: { type: "string" },
+          text: { type: "string" }
+        },
+        required: ["id", "trigger", "text"]
+      }
+    },
+    storyBadges: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          id: { type: "string" },
+          title: { type: "string" },
+          unlockCondition: { type: "string" }
+        },
+        required: ["id", "title", "unlockCondition"]
+      }
+    },
+    provenance: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        provider: { type: "string", enum: ["deterministic", "gemini"] },
+        workflowVersion: { type: "string" },
+        promptRegistryVersion: { type: "string" },
+        generatedAt: { type: "string" }
+      },
+      required: ["provider", "workflowVersion", "promptRegistryVersion", "generatedAt"]
+    }
+  },
+  required: [
+    "schemaVersion",
+    "packId",
+    "title",
+    "brief",
+    "crisis",
+    "nodes",
+    "edges",
+    "activities",
+    "environmentProps",
+    "clues",
+    "claims",
+    "finalOutcomes",
+    "recapAtoms",
+    "storyBadges",
+    "provenance"
+  ],
+  propertyOrdering: [
+    "schemaVersion",
+    "packId",
+    "title",
+    "brief",
+    "crisis",
+    "nodes",
+    "edges",
+    "activities",
+    "environmentProps",
+    "clues",
+    "claims",
+    "finalOutcomes",
+    "recapAtoms",
+    "storyBadges",
+    "provenance"
+  ]
+} as const;
+
+const graphScaffoldJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    packId: { type: "string" },
+    title: { type: "string" },
+    brief: adventureBriefJsonSchema,
+    crisis: contentPackJsonSchema.properties.crisis,
+    nodes: contentPackJsonSchema.properties.nodes,
+    edges: contentPackJsonSchema.properties.edges,
+    roughStoryBeats: { type: "array", items: { type: "string" } }
+  },
+  required: ["packId", "title", "brief", "crisis", "nodes", "edges", "roughStoryBeats"],
+  propertyOrdering: ["packId", "title", "brief", "crisis", "nodes", "edges", "roughStoryBeats"]
+} as const;
+
+const evidenceLayerJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    activities: contentPackJsonSchema.properties.activities,
+    environmentProps: contentPackJsonSchema.properties.environmentProps,
+    clues: contentPackJsonSchema.properties.clues,
+    claims: contentPackJsonSchema.properties.claims
+  },
+  required: ["activities", "environmentProps", "clues", "claims"],
+  propertyOrdering: ["activities", "environmentProps", "clues", "claims"]
+} as const;
+
+const resolutionLayerJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    finalOutcomes: contentPackJsonSchema.properties.finalOutcomes,
+    recapAtoms: contentPackJsonSchema.properties.recapAtoms,
+    storyBadges: contentPackJsonSchema.properties.storyBadges
+  },
+  required: ["finalOutcomes", "recapAtoms", "storyBadges"],
+  propertyOrdering: ["finalOutcomes", "recapAtoms", "storyBadges"]
+} as const;
+
 export function normalizeSlug(value: string): string {
   const slug = value
     .trim()
@@ -263,8 +1106,808 @@ export function normalizeSlug(value: string): string {
   return slug.length > 0 ? slug : "frontier_pack";
 }
 
-export function generateDeterministicPack(input: AdventureBrief): ContentPack {
+const StagedGraphAnnotation = Annotation.Root({
+  state: Annotation<StagedGenerationState>()
+});
+
+export async function runStagedGeneration(input: {
+  readonly generator: PackGeneratorAdapter;
+  readonly brief: AdventureBrief;
+  readonly context?: GenerationContext;
+  readonly maxStageAttempts?: number;
+  readonly onStageEvent?: (event: StagedGenerationEvent) => Promise<void> | void;
+  readonly createTraceSink?: (stage: GenerationStage, stageAttempt: number) => GenerationProviderTraceSink;
+}): Promise<StagedGenerationState> {
+  const initialState: StagedGenerationState = {
+    brief: AdventureBriefSchema.parse(input.brief),
+    settings: GenerationSettingsSchema.parse(input.context?.settings ?? {}),
+    ...(input.context?.project === undefined ? {} : { project: input.context.project }),
+    provider: input.generator.kind,
+    stageSummaries: [],
+    attemptFeedback: [],
+    repairSummary: [],
+    checkpointIds: []
+  };
+
+  const graph = new StateGraph(StagedGraphAnnotation)
+    .addNode("initialize_context", async ({ state }) => ({
+      state: await recordStage(input, state, {
+        stage: "initialize_context",
+        status: "succeeded",
+        attemptCount: 1,
+        issueCodes: [],
+        repairApplied: false,
+        message: "Initialized staged generation context."
+      })
+    }))
+    .addNode("generate_graph_scaffold", async ({ state }) => ({
+      state: await generateScaffoldStage(input, state)
+    }))
+    .addNode("validate_graph_scaffold", async ({ state }) => ({
+      state: await requireStageValidation(input, state, "graph_scaffold_validation", validateGraphScaffold(state.scaffold))
+    }))
+    .addNode("repair_graph_scaffold", async ({ state }) => ({
+      state: await recordStage(input, state, {
+        stage: "graph_scaffold_repair",
+        status: "succeeded",
+        attemptCount: 1,
+        issueCodes: [],
+        repairApplied: false,
+        message: "Graph scaffold needed no additional repair after staged recovery."
+      })
+    }))
+    .addNode("generate_activities_clues_claims", async ({ state }) => ({
+      state: await generateEvidenceStage(input, state)
+    }))
+    .addNode("validate_evidence_layer", async ({ state }) => ({
+      state: await requireStageValidation(input, state, "evidence_validation", validateEvidenceLayer(state.scaffold, state.evidence))
+    }))
+    .addNode("repair_evidence_layer", async ({ state }) => ({
+      state: await recordStage(input, state, {
+        stage: "evidence_repair",
+        status: "succeeded",
+        attemptCount: 1,
+        issueCodes: [],
+        repairApplied: false,
+        message: "Evidence layer needed no additional repair after staged recovery."
+      })
+    }))
+    .addNode("generate_finales_recaps", async ({ state }) => ({
+      state: await generateResolutionStage(input, state)
+    }))
+    .addNode("assemble_content_pack", async ({ state }) => {
+      const pack = assembleContentPack({
+        brief: state.brief,
+        scaffold: requireValue(state.scaffold, "graph scaffold"),
+        evidence: requireValue(state.evidence, "evidence layer"),
+        resolution: requireValue(state.resolution, "resolution layer"),
+        provider: state.provider
+      });
+      return {
+        state: await recordStage(input, { ...state, pack }, {
+          stage: "assemble_content_pack",
+          status: "succeeded",
+          attemptCount: 1,
+          issueCodes: [],
+          repairApplied: false,
+          message: "Assembled staged layers into a complete ContentPack."
+        })
+      };
+    })
+    .addNode("validate_final_pack", async ({ state }) => {
+      const report = validateContentPack(state.pack);
+      if (report.status === "pass") {
+        return {
+          state: await recordStage(input, state, {
+            stage: "final_validation",
+            status: "succeeded",
+            attemptCount: 1,
+            issueCodes: [],
+            repairApplied: false,
+            message: "final_validation passed."
+          })
+        };
+      }
+      return {
+        state: await recordStage(input, state, {
+          stage: "final_validation",
+          status: "failed",
+          attemptCount: 1,
+          issueCodes: report.issues.map((issue) => issue.code),
+          repairApplied: false,
+          message: "final_validation found repairable content issues."
+        }, report.issues)
+      };
+    })
+    .addNode("repair_final_pack", async ({ state }) => {
+      const pack = requireValue(state.pack, "content pack");
+      const report = validateContentPack(pack);
+      if (report.status === "pass") {
+        return {
+          state: await recordStage(input, state, {
+            stage: "final_repair",
+            status: "succeeded",
+            attemptCount: 1,
+            issueCodes: [],
+            repairApplied: false,
+            message: "Final pack needed no deterministic repair."
+          })
+        };
+      }
+      const repair = repairContentPack(pack, report);
+      const repairedReport = validateContentPack(repair.pack);
+      if (repairedReport.status !== "pass") {
+        throw new GeminiGenerationError("Staged final pack repair did not produce valid content.", {
+          failureKind: "content_validation",
+          retryable: false
+        });
+      }
+      return {
+        state: await recordStage(input, {
+          ...state,
+          pack: repair.pack,
+          repairSummary: [...state.repairSummary, ...repair.applied]
+        }, {
+          stage: "final_repair",
+          status: "repaired",
+          attemptCount: 1,
+          issueCodes: report.issues.map((issue) => issue.code),
+          repairApplied: true,
+          message: `Repaired final pack with ${String(repair.applied.length)} deterministic patch(es).`
+        })
+      };
+    })
+    .addNode("normalize_pack_id_and_validate", async ({ state }) => ({
+      state: await requireStageValidation(input, state, "pack_id_normalization", validateContentPack(state.pack))
+    }))
+    .addNode("persist_pack_version", async ({ state }) => ({
+      state: await recordStage(input, state, {
+        stage: "persist_pack_version",
+        status: "succeeded",
+        attemptCount: 1,
+        issueCodes: [],
+        repairApplied: false,
+        message: "Staged generation is ready for API persistence."
+      })
+    }))
+    .addEdge(START, "initialize_context")
+    .addEdge("initialize_context", "generate_graph_scaffold")
+    .addEdge("generate_graph_scaffold", "validate_graph_scaffold")
+    .addEdge("validate_graph_scaffold", "repair_graph_scaffold")
+    .addEdge("repair_graph_scaffold", "generate_activities_clues_claims")
+    .addEdge("generate_activities_clues_claims", "validate_evidence_layer")
+    .addEdge("validate_evidence_layer", "repair_evidence_layer")
+    .addEdge("repair_evidence_layer", "generate_finales_recaps")
+    .addEdge("generate_finales_recaps", "assemble_content_pack")
+    .addEdge("assemble_content_pack", "validate_final_pack")
+    .addEdge("validate_final_pack", "repair_final_pack")
+    .addEdge("repair_final_pack", "normalize_pack_id_and_validate")
+    .addEdge("normalize_pack_id_and_validate", "persist_pack_version")
+    .addEdge("persist_pack_version", END)
+    .compile();
+
+  const result = await graph.invoke({ state: initialState });
+  return result.state;
+}
+
+export function parseGraphScaffold(candidate: unknown): GraphScaffold {
+  const value = candidate as Partial<GraphScaffold>;
+  return {
+    packId: EntityIdFromUnknown(value.packId, "packId"),
+    title: stringFromUnknown(value.title, "title"),
+    brief: AdventureBriefSchema.parse(value.brief),
+    crisis: CrisisSchema.parse(value.crisis),
+    nodes: MapNodeSchema.array().parse(value.nodes),
+    edges: GraphEdgeSchema.array().parse(value.edges),
+    roughStoryBeats: stringArrayFromUnknown(value.roughStoryBeats, "roughStoryBeats")
+  };
+}
+
+export function parseEvidenceLayer(candidate: unknown): EvidenceLayer {
+  const value = candidate as Partial<EvidenceLayer>;
+  return {
+    activities: NodeActivitySchema.array().parse(value.activities),
+    environmentProps: EnvironmentPropSchema.array().parse(value.environmentProps ?? []),
+    clues: ClueSchema.array().parse(value.clues),
+    claims: ClaimSchema.array().parse(value.claims)
+  };
+}
+
+export function parseResolutionLayer(candidate: unknown): ResolutionLayer {
+  const value = candidate as Partial<ResolutionLayer>;
+  return {
+    finalOutcomes: FinalOutcomeSchema.array().parse(value.finalOutcomes),
+    recapAtoms: RecapAtomSchema.array().parse(value.recapAtoms),
+    storyBadges: StoryBadgeSchema.array().parse(value.storyBadges ?? [])
+  };
+}
+
+export function validateGraphScaffold(scaffold: GraphScaffold | undefined, now = new Date()): ValidationReport {
+  const issues: ValidationIssue[] = [];
+  if (scaffold === undefined) {
+    issues.push(issue("stage.scaffold_missing", "Graph scaffold has not been generated."));
+    return validationReportFromIssues(issues, now);
+  }
+
+  addDuplicateIssues("node", scaffold.nodes.map((node) => node.id), issues);
+  const nodeIds = new Set(scaffold.nodes.map((node) => node.id));
+  if (scaffold.nodes.filter((node) => node.kind === "start").length !== 1) {
+    issues.push(issue("graph.invalid_start_count", "Graph scaffold must include exactly one start node.", scaffold.packId));
+  }
+  if (scaffold.nodes.filter((node) => node.kind === "finale").length === 0) {
+    issues.push(issue("graph.missing_finale_node", "Graph scaffold must include at least one finale node.", scaffold.packId));
+  }
+  for (const edge of scaffold.edges) {
+    if (!nodeIds.has(edge.from)) {
+      issues.push(issue("reference.edge_from_missing", `Edge starts at missing node ${edge.from}.`, edge.from));
+    }
+    if (!nodeIds.has(edge.to)) {
+      issues.push(issue("reference.edge_to_missing", `Edge points to missing node ${edge.to}.`, edge.to));
+    }
+  }
+  const reachable = getReachableNodeIdsFromGraph(scaffold.nodes, scaffold.edges);
+  for (const node of scaffold.nodes) {
+    if (!reachable.has(node.id)) {
+      issues.push(issue("graph.unreachable_node", `Node ${node.id} is unreachable from the start node.`, node.id));
+    }
+    if (node.kind !== "finale" && !scaffold.edges.some((edge) => edge.from === node.id)) {
+      issues.push(issue("graph.dead_end_node", `Node ${node.id} has no outgoing path and is not a finale.`, node.id));
+    }
+  }
+  return validationReportFromIssues(issues, now);
+}
+
+export function validateEvidenceLayer(scaffold: GraphScaffold | undefined, evidence: EvidenceLayer | undefined, now = new Date()): ValidationReport {
+  const issues: ValidationIssue[] = [];
+  if (scaffold === undefined) issues.push(issue("stage.scaffold_missing", "Evidence validation requires a graph scaffold."));
+  if (evidence === undefined) issues.push(issue("stage.evidence_missing", "Evidence layer has not been generated."));
+  if (scaffold === undefined || evidence === undefined) return validationReportFromIssues(issues, now);
+
+  const nodeIds = new Set(scaffold.nodes.map((node) => node.id));
+  const clueIds = new Set(evidence.clues.map((clue) => clue.id));
+  const claimIds = new Set(evidence.claims.map((claim) => claim.id));
+  const propIds = new Set(evidence.environmentProps.map((prop) => prop.id));
+  const effectTargets = collectEvidenceEffectTargets(evidence);
+  addDuplicateIssues("activity", evidence.activities.map((activity) => activity.id), issues);
+  addDuplicateIssues("clue", evidence.clues.map((clue) => clue.id), issues);
+  addDuplicateIssues("claim", evidence.claims.map((claim) => claim.id), issues);
+
+  for (const activity of evidence.activities) {
+    if (!nodeIds.has(activity.nodeId)) {
+      issues.push(issue("reference.activity_node_missing", `Activity ${activity.id} references missing node ${activity.nodeId}.`, activity.id));
+    }
+    if (activity.type === "conflict" && activity.environmentPropIds.length === 0) {
+      issues.push(issue("design.conflict_without_environment", `Conflict activity ${activity.id} has no environment props.`, activity.id));
+    }
+    if (activity.type === "conflict" && !activity.options.some((option) => option.approach !== "force")) {
+      issues.push(issue("design.conflict_without_noncombat_option", `Conflict activity ${activity.id} has no non-combat approach.`, activity.id));
+    }
+    for (const propId of activity.environmentPropIds) {
+      if (!propIds.has(propId)) {
+        issues.push(issue("reference.environment_prop_missing", `Activity ${activity.id} references missing environment prop ${propId}.`, activity.id));
+      }
+    }
+    if (!activity.options.some((option) => [...option.successEffects, ...option.failureEffects].some((effect) => effect.type === "recap"))) {
+      issues.push(issue("design.activity_without_recap", `Activity ${activity.id} does not emit a recap atom.`, activity.id, "warning"));
+    }
+    for (const option of activity.options) {
+      if (!option.failureEffects.some((effect) => ["threat", "unlockNode", "costlyProgress", "advanceTime", "enemyMoves", "finaleModifier"].includes(effect.type))) {
+        issues.push(issue("design.failure_dead_end", `Option ${option.id} can fail without progress.`, activity.id));
+      }
+      for (const effect of [...option.successEffects, ...option.failureEffects]) {
+        if (effect.type === "unlockClue" && effect.targetId !== undefined && !clueIds.has(effect.targetId)) {
+          issues.push(issue("reference.clue_missing", `Effect references missing clue ${effect.targetId}.`, activity.id));
+        }
+        if (effect.type === "addClaim" && effect.targetId !== undefined && !claimIds.has(effect.targetId)) {
+          issues.push(issue("reference.claim_missing", `Effect references missing claim ${effect.targetId}.`, activity.id));
+        }
+      }
+    }
+  }
+
+  for (const clue of evidence.clues) {
+    if (clue.supportsClaimIds.length === 0) {
+      issues.push(issue("design.clue_without_claim_support", `Clue ${clue.id} supports no claim.`, clue.id));
+    }
+    for (const claimId of clue.supportsClaimIds) {
+      if (!claimIds.has(claimId)) {
+        issues.push(issue("reference.clue_claim_missing", `Clue ${clue.id} supports missing claim ${claimId}.`, clue.id));
+      }
+    }
+  }
+  for (const claim of evidence.claims) {
+    if (!effectTargets.claims.has(claim.id)) {
+      issues.push(issue("design.claim_not_acquireable", `Claim ${claim.id} is never granted by an activity effect.`, claim.id));
+    }
+    for (const clueId of claim.sourceClueIds) {
+      if (!clueIds.has(clueId)) {
+        issues.push(issue("reference.claim_source_clue_missing", `Claim ${claim.id} cites missing clue ${clueId}.`, claim.id));
+      }
+    }
+  }
+  for (const prop of evidence.environmentProps) {
+    if (!nodeIds.has(prop.nodeId)) {
+      issues.push(issue("reference.environment_prop_node_missing", `Environment prop ${prop.id} references missing node ${prop.nodeId}.`, prop.id));
+    }
+    if (prop.stateTransitions.length === 0) {
+      issues.push(issue("design.environment_prop_without_state_transition", `Environment prop ${prop.id} has no state transition.`, prop.id));
+    }
+  }
+  return validationReportFromIssues(issues, now);
+}
+
+export function validateResolutionLayer(evidence: EvidenceLayer | undefined, resolution: ResolutionLayer | undefined, now = new Date()): ValidationReport {
+  const issues: ValidationIssue[] = [];
+  if (evidence === undefined) issues.push(issue("stage.evidence_missing", "Resolution validation requires an evidence layer."));
+  if (resolution === undefined) issues.push(issue("stage.resolution_missing", "Resolution layer has not been generated."));
+  if (evidence === undefined || resolution === undefined) return validationReportFromIssues(issues, now);
+
+  const claimIds = new Set(evidence.claims.map((claim) => claim.id));
+  const recapIds = new Set(resolution.recapAtoms.map((recap) => recap.id));
+  addDuplicateIssues("finale", resolution.finalOutcomes.map((finale) => finale.id), issues);
+  addDuplicateIssues("story_badge", resolution.storyBadges.map((badge) => badge.id), issues);
+  if (resolution.finalOutcomes.length < 3) {
+    issues.push(issue("design.too_few_final_outcomes", "Product packs must include at least three final outcomes."));
+  }
+  if (resolution.recapAtoms.length < 10) {
+    issues.push(issue("design.recap_coverage_low", "Product packs should include at least 10 recap atoms.", undefined, "warning"));
+  }
+  for (const finale of resolution.finalOutcomes) {
+    for (const claimId of finale.requiredClaimIds) {
+      if (!claimIds.has(claimId)) {
+        issues.push(issue("reference.finale_claim_missing", `Final outcome ${finale.id} requires missing claim ${claimId}.`, finale.id));
+      }
+    }
+    for (const recapId of finale.recapAtomIds) {
+      if (!recapIds.has(recapId)) {
+        issues.push(issue("reference.finale_recap_missing", `Final outcome ${finale.id} cites missing recap atom ${recapId}.`, finale.id));
+      }
+    }
+  }
+  return validationReportFromIssues(issues, now);
+}
+
+export function assembleContentPack(input: {
+  readonly brief: AdventureBrief;
+  readonly scaffold: GraphScaffold;
+  readonly evidence: EvidenceLayer;
+  readonly resolution: ResolutionLayer;
+  readonly provider: "deterministic" | "gemini";
+  readonly now?: Date;
+}): ContentPack {
+  return ContentPackSchema.parse({
+    schemaVersion: CONTENT_PACK_SCHEMA_VERSION,
+    packId: normalizeSlug(input.scaffold.packId),
+    title: input.scaffold.title,
+    brief: input.brief,
+    crisis: input.scaffold.crisis,
+    nodes: input.scaffold.nodes,
+    edges: input.scaffold.edges,
+    activities: input.evidence.activities,
+    environmentProps: input.evidence.environmentProps,
+    clues: input.evidence.clues,
+    claims: input.evidence.claims,
+    finalOutcomes: input.resolution.finalOutcomes,
+    recapAtoms: input.resolution.recapAtoms,
+    storyBadges: input.resolution.storyBadges,
+    provenance: {
+      provider: input.provider,
+      workflowVersion: `${input.provider}-langgraph-staged-v1`,
+      promptRegistryVersion: input.provider === "gemini" ? "frontier-forge-prompts@0.1.0" : "none",
+      generatedAt: (input.now ?? new Date()).toISOString()
+    }
+  });
+}
+
+async function generateScaffoldStage(
+  input: Parameters<typeof runStagedGeneration>[0],
+  state: StagedGenerationState
+): Promise<StagedGenerationState> {
+  return generateStageWithRecovery({
+    input,
+    state,
+    stage: "graph_scaffold",
+    produce: async (context) => {
+      if (input.generator.generateGraphScaffold !== undefined) {
+        return input.generator.generateGraphScaffold(state.brief, context);
+      }
+      return decomposePack(await input.generator.generatePack(state.brief, context)).scaffold;
+    },
+    validate: validateGraphScaffold,
+    repair: repairGraphScaffold,
+    assign: (current, scaffold) => ({ ...current, scaffold })
+  });
+}
+
+async function generateEvidenceStage(
+  input: Parameters<typeof runStagedGeneration>[0],
+  state: StagedGenerationState
+): Promise<StagedGenerationState> {
+  const scaffold = requireValue(state.scaffold, "graph scaffold");
+  return generateStageWithRecovery({
+    input,
+    state,
+    stage: "evidence",
+    produce: async (context) => {
+      if (input.generator.generateEvidenceLayer !== undefined) {
+        return input.generator.generateEvidenceLayer(state.brief, scaffold, context);
+      }
+      return decomposePack(await input.generator.generatePack(state.brief, context)).evidence;
+    },
+    validate: (evidence) => validateEvidenceLayer(scaffold, evidence),
+    repair: (evidence, report) => repairEvidenceLayer(scaffold, evidence, report),
+    assign: (current, evidence) => ({ ...current, evidence })
+  });
+}
+
+async function generateResolutionStage(
+  input: Parameters<typeof runStagedGeneration>[0],
+  state: StagedGenerationState
+): Promise<StagedGenerationState> {
+  const scaffold = requireValue(state.scaffold, "graph scaffold");
+  const evidence = requireValue(state.evidence, "evidence layer");
+  return generateStageWithRecovery({
+    input,
+    state,
+    stage: "resolution",
+    produce: async (context) => {
+      if (input.generator.generateResolutionLayer !== undefined) {
+        return input.generator.generateResolutionLayer(state.brief, scaffold, evidence, context);
+      }
+      return decomposePack(await input.generator.generatePack(state.brief, context)).resolution;
+    },
+    validate: (resolution) => validateResolutionLayer(evidence, resolution),
+    repair: (resolution, report) => repairResolutionLayer(evidence, resolution, report),
+    assign: (current, resolution) => ({ ...current, resolution })
+  });
+}
+
+async function generateStageWithRecovery<T>(params: {
+  readonly input: Parameters<typeof runStagedGeneration>[0];
+  readonly state: StagedGenerationState;
+  readonly stage: GenerationStage;
+  readonly produce: (context: GenerationContext) => Promise<T>;
+  readonly validate: (candidate: T) => ValidationReport;
+  readonly repair: (candidate: T, report: ValidationReport) => { readonly value: T; readonly applied: readonly string[] };
+  readonly assign: (state: StagedGenerationState, value: T) => StagedGenerationState;
+}): Promise<StagedGenerationState> {
+  const maxAttempts = Math.max(1, params.input.maxStageAttempts ?? 3);
+  let attemptFeedback = [...params.state.attemptFeedback];
+  let lastState = params.state;
+
+  for (let stageAttempt = 1; stageAttempt <= maxAttempts; stageAttempt += 1) {
+    try {
+      const candidate = await params.produce({
+        settings: params.state.settings,
+        ...(params.state.project === undefined ? {} : { project: params.state.project }),
+        maxProviderAttempts: 1,
+        attemptFeedback,
+        ...(params.input.createTraceSink === undefined ? {} : { trace: params.input.createTraceSink(params.stage, stageAttempt) })
+      });
+      const report = params.validate(candidate);
+      if (report.status === "pass") {
+        return await recordStage(params.input, params.assign(lastState, candidate), {
+          stage: params.stage,
+          status: "succeeded",
+          attemptCount: stageAttempt,
+          issueCodes: [],
+          repairApplied: false,
+          message: `${params.stage} passed validation.`
+        });
+      }
+
+      const repaired = params.repair(candidate, report);
+      const repairedReport = params.validate(repaired.value);
+      if (repairedReport.status === "pass") {
+        return await recordStage(params.input, {
+          ...params.assign(lastState, repaired.value),
+          repairSummary: [...lastState.repairSummary, ...repaired.applied]
+        }, {
+          stage: params.stage,
+          status: "repaired",
+          attemptCount: stageAttempt,
+          issueCodes: report.issues.map((item) => item.code),
+          repairApplied: repaired.applied.length > 0,
+          message: `${params.stage} passed after deterministic repair.`
+        }, report.issues, repaired.applied);
+      }
+
+      attemptFeedback = [
+        ...attemptFeedback,
+        {
+          attempt: stageAttempt,
+          failureKind: "content_validation" as const,
+          message: `${params.stage} failed validation.`,
+          issueCodes: repairedReport.issues.map((item) => item.code).slice(0, 8),
+          issueMessages: repairedReport.issues.map((item) => item.message).slice(0, 8)
+        }
+      ];
+      lastState = await recordStage(params.input, lastState, {
+        stage: params.stage,
+        status: "failed",
+        attemptCount: stageAttempt,
+        issueCodes: repairedReport.issues.map((item) => item.code),
+        repairApplied: repaired.applied.length > 0,
+        message: `${params.stage} failed validation on attempt ${String(stageAttempt)}.`
+      }, repairedReport.issues, repaired.applied);
+    } catch (error) {
+      const failureKind = error instanceof GeminiGenerationError ? error.failureKind : "transport";
+      const message = error instanceof Error ? error.message : `${params.stage} generation failed.`;
+      attemptFeedback = [
+        ...attemptFeedback,
+        {
+          attempt: stageAttempt,
+          failureKind,
+          message
+        }
+      ];
+      lastState = await recordStage(params.input, lastState, {
+        stage: params.stage,
+        status: "failed",
+        attemptCount: stageAttempt,
+        issueCodes: [],
+        repairApplied: false,
+        message
+      });
+      if (!(error instanceof GeminiGenerationError) || !error.retryable || stageAttempt === maxAttempts) {
+        throw error;
+      }
+    }
+  }
+
+  throw new GeminiGenerationError(`${params.stage} failed after ${String(maxAttempts)} attempt(s).`, {
+    failureKind: "content_validation",
+    retryable: false
+  });
+}
+
+async function requireStageValidation(
+  input: Parameters<typeof runStagedGeneration>[0],
+  state: StagedGenerationState,
+  stage: GenerationStage,
+  report: ValidationReport
+): Promise<StagedGenerationState> {
+  if (report.status !== "pass") {
+    await recordStage(input, state, {
+      stage,
+      status: "failed",
+      attemptCount: 1,
+      issueCodes: report.issues.map((item) => item.code),
+      repairApplied: false,
+      message: `${stage} failed.`
+    }, report.issues);
+    throw new GeminiGenerationError(`${stage} failed validation.`, {
+      failureKind: "content_validation",
+      retryable: false
+    });
+  }
+  return recordStage(input, state, {
+    stage,
+    status: "succeeded",
+    attemptCount: 1,
+    issueCodes: [],
+    repairApplied: false,
+    message: `${stage} passed.`
+  });
+}
+
+async function recordStage(
+  input: Parameters<typeof runStagedGeneration>[0],
+  state: StagedGenerationState,
+  summary: GenerationStageSummary,
+  issues: readonly ValidationIssue[] = [],
+  repairSummary: readonly string[] = []
+): Promise<StagedGenerationState> {
+  const next: StagedGenerationState = {
+    ...state,
+    stageSummaries: [...state.stageSummaries, summary]
+  };
+  await input.onStageEvent?.({
+    stage: summary.stage,
+    status: summary.status,
+    attempt: summary.attemptCount,
+    message: summary.message,
+    state: next,
+    issues,
+    repairSummary
+  });
+  return next;
+}
+
+function decomposePack(pack: ContentPack): {
+  readonly scaffold: GraphScaffold;
+  readonly evidence: EvidenceLayer;
+  readonly resolution: ResolutionLayer;
+} {
+  return {
+    scaffold: {
+      packId: pack.packId,
+      title: pack.title,
+      brief: pack.brief,
+      crisis: pack.crisis,
+      nodes: pack.nodes,
+      edges: pack.edges,
+      roughStoryBeats: pack.nodes.map((node) => node.title)
+    },
+    evidence: {
+      activities: pack.activities,
+      environmentProps: pack.environmentProps,
+      clues: pack.clues,
+      claims: pack.claims
+    },
+    resolution: {
+      finalOutcomes: pack.finalOutcomes,
+      recapAtoms: pack.recapAtoms,
+      storyBadges: pack.storyBadges
+    }
+  };
+}
+
+function repairGraphScaffold(scaffold: GraphScaffold, report: ValidationReport): { readonly value: GraphScaffold; readonly applied: readonly string[] } {
+  const next = structuredClone(scaffold);
+  const applied: string[] = [];
+  const finale = next.nodes.find((node) => node.kind === "finale");
+  for (const item of report.issues) {
+    if (item.code === "graph.dead_end_node" && item.entityId !== undefined && finale !== undefined) {
+      next.edges.push({ from: item.entityId, to: finale.id, condition: "repair path" });
+      applied.push(`Added scaffold repair edge from ${item.entityId} to ${finale.id}.`);
+    }
+  }
+  return { value: parseGraphScaffold(next), applied };
+}
+
+function repairEvidenceLayer(scaffold: GraphScaffold, evidence: EvidenceLayer, report: ValidationReport): { readonly value: EvidenceLayer; readonly applied: readonly string[] } {
+  const pack = assembleContentPack({
+    brief: scaffold.brief,
+    scaffold,
+    evidence,
+    resolution: minimalResolutionFromEvidence(evidence),
+    provider: "gemini"
+  });
+  const repair = repairContentPack(pack, report);
+  return {
+    value: {
+      activities: repair.pack.activities,
+      environmentProps: repair.pack.environmentProps,
+      clues: repair.pack.clues,
+      claims: repair.pack.claims
+    },
+    applied: repair.applied
+  };
+}
+
+function repairResolutionLayer(evidence: EvidenceLayer, resolution: ResolutionLayer, report: ValidationReport): { readonly value: ResolutionLayer; readonly applied: readonly string[] } {
+  const next = structuredClone(resolution);
+  const applied: string[] = [];
+  while (next.finalOutcomes.length < 3) {
+    const suffix = String(next.finalOutcomes.length + 1);
+    const claimId = evidence.claims[0]?.id ?? "claim_missing";
+    const recapId = next.recapAtoms[0]?.id ?? `recap_repair_${suffix}`;
+    if (!next.recapAtoms.some((recap) => recap.id === recapId)) {
+      next.recapAtoms.push({ id: recapId, trigger: `repair_${suffix}`, text: "A repaired recap keeps the ending explainable." });
+    }
+    next.finalOutcomes.push({
+      id: `finale_repair_${suffix}`,
+      title: `Repair finale ${suffix}`,
+      requiredClaimIds: [claimId],
+      consequenceLevel: "mixed",
+      recapAtomIds: [recapId],
+      summary: "A repaired final outcome keeps the adventure exportable."
+    });
+    applied.push(`Added repaired finale ${suffix}.`);
+  }
+  if (report.issues.some((item) => item.code === "design.recap_coverage_low")) {
+    while (next.recapAtoms.length < 10) {
+      const suffix = String(next.recapAtoms.length + 1);
+      next.recapAtoms.push({
+        id: `recap_repair_${suffix}`,
+        trigger: `repair_${suffix}`,
+        text: `Repair recap ${suffix} preserves table memory.`
+      });
+      applied.push(`Added repaired recap ${suffix}.`);
+    }
+  }
+  return { value: parseResolutionLayer(next), applied };
+}
+
+function minimalResolutionFromEvidence(evidence: EvidenceLayer): ResolutionLayer {
+  const claimId = evidence.claims[0]?.id ?? "claim_missing";
+  return {
+    finalOutcomes: [
+      { id: "finale_stage_placeholder_a", title: "Placeholder A", requiredClaimIds: [claimId], consequenceLevel: "best", recapAtomIds: ["recap_stage_placeholder"], summary: "Placeholder ending." },
+      { id: "finale_stage_placeholder_b", title: "Placeholder B", requiredClaimIds: [claimId], consequenceLevel: "mixed", recapAtomIds: ["recap_stage_placeholder"], summary: "Placeholder ending." },
+      { id: "finale_stage_placeholder_c", title: "Placeholder C", requiredClaimIds: [claimId], consequenceLevel: "costly", recapAtomIds: ["recap_stage_placeholder"], summary: "Placeholder ending." }
+    ],
+    recapAtoms: [{ id: "recap_stage_placeholder", trigger: "stage_validation", text: "Stage validation placeholder recap." }],
+    storyBadges: []
+  };
+}
+
+function requireValue<T>(value: T | undefined, label: string): T {
+  if (value === undefined) {
+    throw new Error(`Missing ${label}.`);
+  }
+  return value;
+}
+
+function EntityIdFromUnknown(value: unknown, path: string): string {
+  try {
+    return MapNodeSchema.shape.id.parse(value);
+  } catch (error) {
+    throw new Error(`${path}: ${error instanceof Error ? error.message : "invalid id"}`);
+  }
+}
+
+function stringFromUnknown(value: unknown, path: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`${path}: expected non-empty string`);
+  }
+  return value;
+}
+
+function stringArrayFromUnknown(value: unknown, path: string): readonly string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`${path}: expected non-empty string array`);
+  }
+  const items: readonly unknown[] = value;
+  if (!items.every((item) => typeof item === "string" && item.trim().length > 0)) {
+    throw new Error(`${path}: expected non-empty string array`);
+  }
+  return items.map((item) => item as string);
+}
+
+function validationReportFromIssues(issues: readonly ValidationIssue[], now: Date): ValidationReport {
+  const categoryScores = buildCategoryScores(issues);
+  return {
+    status: issues.some((item) => item.severity === "critical" || item.severity === "error") ? "fail" : "pass",
+    score: Math.min(...Object.values(categoryScores)),
+    categoryScores,
+    issues: [...issues],
+    checkedAt: now.toISOString()
+  };
+}
+
+function getReachableNodeIdsFromGraph(
+  nodes: readonly ContentPack["nodes"][number][],
+  edges: readonly ContentPack["edges"][number][]
+): Set<string> {
+  const start = nodes.find((node) => node.kind === "start")?.id ?? nodes[0]?.id;
+  const reachable = new Set<string>();
+  if (start === undefined) return reachable;
+
+  const queue = [start];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined || reachable.has(current)) continue;
+    reachable.add(current);
+    for (const edge of edges.filter((candidate) => candidate.from === current)) {
+      queue.push(edge.to);
+    }
+  }
+  return reachable;
+}
+
+function collectEvidenceEffectTargets(evidence: EvidenceLayer): {
+  readonly clues: ReadonlySet<string>;
+  readonly claims: ReadonlySet<string>;
+} {
+  const clues = new Set<string>();
+  const claims = new Set<string>();
+  for (const activity of evidence.activities) {
+    for (const option of activity.options) {
+      for (const effect of [...option.successEffects, ...option.failureEffects]) {
+        if (effect.targetId === undefined) continue;
+        if (effect.type === "unlockClue") clues.add(effect.targetId);
+        if (effect.type === "addClaim") claims.add(effect.targetId);
+      }
+    }
+  }
+  return { clues, claims };
+}
+
+export function generateDeterministicPack(input: AdventureBrief, settingsInput: Partial<GenerationSettings> = {}): ContentPack {
   const brief = AdventureBriefSchema.parse(input);
+  const settings = GenerationSettingsSchema.parse(settingsInput);
   const base = normalizeSlug(brief.title);
   const packId = `${base}_pack`;
 
@@ -483,7 +2126,138 @@ export function generateDeterministicPack(input: AdventureBrief): ContentPack {
     }
   };
 
-  return ContentPackSchema.parse(pack);
+  return applyDeterministicSettings(ContentPackSchema.parse(pack), settings);
+}
+
+function applyDeterministicSettings(pack: ContentPack, settings: GenerationSettings): ContentPack {
+  const next = structuredClone(pack);
+  const requestedNodes = Math.max(next.nodes.length, settings.targetNodeCount);
+  const requestedActivities = Math.max(next.activities.length, settings.targetActivityCount);
+  const requestedClues = Math.max(next.clues.length, settings.targetClueCount);
+  const requestedFinales = Math.max(next.finalOutcomes.length, settings.targetFinaleCount);
+
+  for (let index = next.nodes.length; index < requestedNodes; index += 1) {
+    const suffix = String(index - 6);
+    const nodeId = `optional_site_${suffix}`;
+    const clueId = `clue_optional_${suffix}`;
+    const recapId = `recap_optional_${suffix}`;
+    const activityId = `inspect_optional_${suffix}`;
+    const previous = next.nodes.at(-2)?.id ?? "ritual";
+    next.edges = next.edges.filter((edge) => !(edge.from === previous && edge.to === "council"));
+    next.nodes.splice(next.nodes.length - 1, 0, {
+      id: nodeId,
+      kind: "investigation",
+      title: `Optional Site ${suffix}`,
+      description: settings.mustInclude.trim().length > 0
+        ? `A configurable investigation beat that includes ${settings.mustInclude.trim()}.`
+        : "A configurable investigation beat created from generation settings."
+    });
+    next.edges.push({ from: previous, to: nodeId }, { from: nodeId, to: "council" });
+    next.clues.push({
+      id: clueId,
+      title: `Optional clue ${suffix}`,
+      reveals: settings.designNotes.trim().length > 0
+        ? settings.designNotes.trim()
+        : "The optional site creates another route into the council claims.",
+      supportsClaimIds: ["claim_escape"]
+    });
+    next.recapAtoms.push({
+      id: recapId,
+      trigger: activityId,
+      text: `The party investigated optional site ${suffix}.`
+    });
+    next.activities.push(buildActivity(
+      activityId,
+      nodeId,
+      "investigation",
+      `Inspect optional site ${suffix}`,
+      "Turn generated constraints into playable evidence.",
+      "Local guide",
+      [clueId, recapId]
+    ));
+  }
+
+  for (let index = next.activities.length; index < requestedActivities; index += 1) {
+    const suffix = String(index + 1);
+    const clueId = next.clues.length < requestedClues ? `clue_setting_${suffix}` : "clue_escape";
+    const recapId = `recap_setting_${suffix}`;
+    if (!next.clues.some((clue) => clue.id === clueId)) {
+      next.clues.push({
+        id: clueId,
+        title: `Setting clue ${suffix}`,
+        reveals: settings.mustInclude.trim() || "A generated constraint becomes concrete evidence.",
+        supportsClaimIds: ["claim_escape"]
+      });
+    }
+    next.recapAtoms.push({
+      id: recapId,
+      trigger: `setting_activity_${suffix}`,
+      text: `The party followed a generated setting constraint ${suffix}.`
+    });
+    next.activities.push(buildActivity(
+      `setting_activity_${suffix}`,
+      "market",
+      "social",
+      `Resolve setting constraint ${suffix}`,
+      settings.avoid.trim().length > 0
+        ? `Avoid ${settings.avoid.trim()} while keeping the scenario playable.`
+        : "Convert generation settings into table action.",
+      "Campaign editor",
+      [clueId, recapId]
+    ));
+  }
+
+  for (let index = next.clues.length; index < requestedClues; index += 1) {
+    const suffix = String(index + 1);
+    const clueId = `clue_extra_${suffix}`;
+    next.clues.push({
+      id: clueId,
+      title: `Extra clue ${suffix}`,
+      reveals: "Additional evidence requested by generation settings.",
+      supportsClaimIds: ["claim_escape"]
+    });
+    const recapId = `recap_extra_clue_${suffix}`;
+    next.recapAtoms.push({
+      id: recapId,
+      trigger: `discover_extra_${suffix}`,
+      text: `The party discovered extra clue ${suffix}.`
+    });
+    next.activities.push(buildActivity(
+      `discover_extra_${suffix}`,
+      "archive",
+      "investigation",
+      `Discover extra clue ${suffix}`,
+      "Keep additional clues discoverable in play.",
+      "Archive clerk",
+      [clueId, recapId]
+    ));
+  }
+
+  for (let index = next.finalOutcomes.length; index < requestedFinales; index += 1) {
+    const suffix = String(index + 1);
+    const recapId = `recap_finale_extra_${suffix}`;
+    next.recapAtoms.push({
+      id: recapId,
+      trigger: `finale_extra_${suffix}`,
+      text: `The council resolved extra finale ${suffix}.`
+    });
+    next.finalOutcomes.push({
+      id: `finale_extra_${suffix}`,
+      title: `Extra finale ${suffix}`,
+      requiredClaimIds: ["claim_escape"],
+      consequenceLevel: index % 2 === 0 ? "mixed" : "costly",
+      recapAtomIds: [recapId, "recap_council"],
+      summary: "An additional ending branch requested by generation settings."
+    });
+  }
+
+  return ContentPackSchema.parse({
+    ...next,
+    provenance: {
+      ...next.provenance,
+      workflowVersion: `${next.provenance.workflowVersion}:settings-${String(settings.targetNodeCount)}-${String(settings.targetActivityCount)}-${String(settings.targetClueCount)}-${String(settings.targetFinaleCount)}`
+    }
+  });
 }
 
 function buildActivity(
@@ -798,10 +2572,82 @@ export function repairContentPack(
       }
     }
 
+    if (item.code === "design.activity_without_recap") {
+      const activity = next.activities.find((candidate) => candidate.id === item.entityId);
+      if (activity !== undefined && activity.options.length > 0) {
+        const recapId = `${activity.id}_repair_recap`;
+        if (!next.recapAtoms.some((recap) => recap.id === recapId)) {
+          next.recapAtoms.push({
+            id: recapId,
+            trigger: activity.id,
+            text: `The ${activity.title.toLowerCase()} changes the frontier situation.`
+          });
+        }
+        const hasRecap = activity.options.some((option) =>
+          [...option.successEffects, ...option.failureEffects].some((effect) => effect.type === "recap")
+        );
+        if (!hasRecap) {
+          activity.options[0]?.successEffects.push({ type: "recap", targetId: recapId });
+          applied.push(`Added recap ${recapId} to activity ${activity.id}.`);
+        }
+      }
+    }
+
+    if (item.code === "design.failure_dead_end") {
+      const activity = next.activities.find((candidate) => candidate.id === item.entityId);
+      if (activity !== undefined) {
+        for (const option of activity.options) {
+          const failureProgresses = option.failureEffects.some((effect) =>
+            ["threat", "unlockNode", "costlyProgress", "advanceTime", "enemyMoves", "finaleModifier"].includes(effect.type)
+          );
+          if (!failureProgresses) {
+            option.failureEffects.push({
+              type: "costlyProgress",
+              text: "Failure still advances the scene at a cost.",
+              value: 1
+            });
+          }
+        }
+        applied.push(`Added costly failure progress to activity ${activity.id}.`);
+      }
+    }
+
+    if (item.code === "design.conflict_without_noncombat_option") {
+      const activity = next.activities.find((candidate) => candidate.id === item.entityId);
+      const option = activity?.options[0];
+      if (activity !== undefined && option !== undefined) {
+        option.approach = "technical";
+        option.label = option.label.trim().length > 0 ? option.label : "Use the environment";
+        applied.push(`Converted one option in conflict ${activity.id} to a non-combat approach.`);
+      }
+    }
+
     if (item.code === "design.claim_without_finale" && firstFinale !== undefined) {
       if (!firstFinale.requiredClaimIds.includes(item.entityId)) {
         firstFinale.requiredClaimIds.push(item.entityId);
         applied.push(`Attached claim ${item.entityId} to finale ${firstFinale.id}.`);
+      }
+    }
+
+    if (item.code === "design.claim_not_acquireable") {
+      const activity = next.activities[0];
+      if (activity !== undefined && activity.options[0] !== undefined) {
+        activity.options[0].successEffects.push({ type: "addClaim", targetId: item.entityId });
+        applied.push(`Granted claim ${item.entityId} from activity ${activity.id}.`);
+      }
+    }
+
+    if (item.code === "design.clue_without_claim_support") {
+      const clue = next.clues.find((candidate) => candidate.id === item.entityId);
+      const claim = next.claims[0];
+      if (clue !== undefined && claim !== undefined) {
+        if (!clue.supportsClaimIds.includes(claim.id)) {
+          clue.supportsClaimIds.push(claim.id);
+        }
+        if (!claim.sourceClueIds.includes(clue.id)) {
+          claim.sourceClueIds.push(clue.id);
+        }
+        applied.push(`Linked clue ${clue.id} to claim ${claim.id}.`);
       }
     }
 

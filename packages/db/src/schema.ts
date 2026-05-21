@@ -1,4 +1,4 @@
-import { integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 import type {
   AdventureBrief,
@@ -8,7 +8,7 @@ import type {
   ValidationReport
 } from "@frontier-forge/schemas";
 
-import type { GateChecklistRow, RunStatus, RunType } from "./index.js";
+import type { GateChecklistRow, GenerationTraceRecord, RunStatus, RunType } from "./index.js";
 
 export const projectsTable = pgTable("projects", {
   id: text("id").primaryKey(),
@@ -108,6 +108,18 @@ export const generationCheckpointsTable = pgTable("generation_checkpoints", {
   state: jsonb("state").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull()
 });
+
+export const generationTracesTable = pgTable(
+  "generation_traces",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id").notNull().references(() => runsTable.id, { onDelete: "cascade" }),
+    body: jsonb("body").$type<GenerationTraceRecord>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull()
+  },
+  (table) => [uniqueIndex("generation_traces_run_id_idx").on(table.runId)]
+);
 
 export const promptWorkflowVersionsTable = pgTable("prompt_workflow_versions", {
   id: text("id").primaryKey(),

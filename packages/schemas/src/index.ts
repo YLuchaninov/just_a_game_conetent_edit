@@ -14,6 +14,16 @@ export const AdventureBriefSchema = z.object({
   targetRunMinutes: z.coerce.number().int().min(20).max(240).default(90)
 });
 
+export const GenerationSettingsSchema = z.object({
+  targetNodeCount: z.coerce.number().int().min(3).max(20).default(7),
+  targetActivityCount: z.coerce.number().int().min(3).max(40).default(10),
+  targetClueCount: z.coerce.number().int().min(3).max(40).default(8),
+  targetFinaleCount: z.coerce.number().int().min(1).max(8).default(3),
+  mustInclude: z.string().max(1_000).default(""),
+  avoid: z.string().max(1_000).default(""),
+  designNotes: z.string().max(2_000).default("")
+});
+
 export const MapNodeSchema = z.object({
   id: EntityIdSchema,
   title: z.string().min(1),
@@ -233,6 +243,7 @@ export const ExportManifestSchema = z.object({
 
 export type ContentPackSchemaVersion = typeof CONTENT_PACK_SCHEMA_VERSION;
 export type AdventureBrief = z.infer<typeof AdventureBriefSchema>;
+export type GenerationSettings = z.infer<typeof GenerationSettingsSchema>;
 export type Crisis = z.infer<typeof CrisisSchema>;
 export type ContentPack = z.infer<typeof ContentPackSchema>;
 export type ValidationIssue = z.infer<typeof ValidationIssueSchema>;

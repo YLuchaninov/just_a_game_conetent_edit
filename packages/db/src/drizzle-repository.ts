@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
@@ -7,6 +7,8 @@ import type {
   AuditEventRecord,
   DatabaseHealth,
   ExportRecord,
+  GenerationTraceRecord,
+  GenerationCheckpointRecord,
   ProductRepository,
   PackRecord,
   PackRecordUpdate,
@@ -21,6 +23,8 @@ import {
   contentEntitiesTable,
   exportsTable,
   graphEdgesTable,
+  generationTracesTable,
+  generationCheckpointsTable,
   packsTable,
   packVersionsTable,
   projectsTable,
@@ -138,6 +142,37 @@ function createRepository(
         .returning();
       return mapProject(requireRow(row, "project"));
     },
+    async deleteProject(projectId) {
+      const project = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId)).limit(1);
+      if (project[0] === undefined) {
+        throw new Error(`Project ${projectId} was not found.`);
+      }
+      const packRows = await db.select().from(packsTable).where(eq(packsTable.projectId, projectId));
+      const packIds = packRows.map((row) => row.id);
+      const runRows =
+        packIds.length === 0
+          ? []
+          : await db.select().from(runsTable).where(inArray(runsTable.packId, packIds));
+      const runIds = runRows.map((row) => row.id);
+      const exportRows =
+        packIds.length === 0
+          ? []
+          : await db.select().from(exportsTable).where(inArray(exportsTable.packId, packIds));
+      const exportStorageKeys = exportRows.map((row) => row.storageKey);
+
+      if (runIds.length > 0) {
+        await db.delete(generationTracesTable).where(inArray(generationTracesTable.runId, runIds));
+        await db.delete(generationCheckpointsTable).where(inArray(generationCheckpointsTable.runId, runIds));
+        await db.delete(runsTable).where(inArray(runsTable.id, runIds));
+      }
+      if (packIds.length > 0) {
+        await db.delete(auditEventsTable).where(inArray(auditEventsTable.entityId, [projectId, ...packIds]));
+      } else {
+        await db.delete(auditEventsTable).where(eq(auditEventsTable.entityId, projectId));
+      }
+      await db.delete(projectsTable).where(eq(projectsTable.id, projectId));
+      return { projectId, packIds, runIds, exportStorageKeys };
+    },
     async listPacks(projectId) {
       const rows =
         projectId === undefined
@@ -225,6 +260,52 @@ function createRepository(
     async getRun(runId) {
       const rows = await db.select().from(runsTable).where(eq(runsTable.id, runId)).limit(1);
       return rows[0] === undefined ? undefined : mapRun(rows[0]);
+    },
+    async saveGenerationCheckpoint(checkpoint) {
+      const [row] = await db
+        .insert(generationCheckpointsTable)
+        .values({
+          id: checkpoint.id,
+          runId: checkpoint.runId,
+          nodeName: checkpoint.nodeName,
+          state: checkpoint.state,
+          createdAt: new Date(checkpoint.createdAt)
+        })
+        .returning();
+      return mapGenerationCheckpoint(requireRow(row, "generation checkpoint"));
+    },
+    async listGenerationCheckpoints(runId) {
+      return (
+        await db
+          .select()
+          .from(generationCheckpointsTable)
+          .where(eq(generationCheckpointsTable.runId, runId))
+          .orderBy(desc(generationCheckpointsTable.createdAt))
+      ).map(mapGenerationCheckpoint);
+    },
+    async saveGenerationTrace(trace) {
+      const [row] = await db
+        .insert(generationTracesTable)
+        .values({
+          id: trace.id,
+          runId: trace.runId,
+          body: trace,
+          createdAt: new Date(trace.createdAt),
+          updatedAt: new Date(trace.updatedAt)
+        })
+        .onConflictDoUpdate({
+          target: generationTracesTable.runId,
+          set: {
+            body: trace,
+            updatedAt: new Date(trace.updatedAt)
+          }
+        })
+        .returning();
+      return mapGenerationTrace(requireRow(row, "generation trace"));
+    },
+    async getGenerationTrace(runId) {
+      const rows = await db.select().from(generationTracesTable).where(eq(generationTracesTable.runId, runId)).limit(1);
+      return rows[0] === undefined ? undefined : mapGenerationTrace(rows[0]);
     },
     async saveExport(record) {
       const [row] = await db
@@ -398,6 +479,20 @@ function mapRun(row: typeof runsTable.$inferSelect): RunRecord {
     createdAt: row.createdAt.toISOString(),
     ...(row.finishedAt === null ? {} : { finishedAt: row.finishedAt.toISOString() }),
     ...(row.error === null ? {} : { error: row.error })
+  };
+}
+
+function mapGenerationTrace(row: typeof generationTracesTable.$inferSelect): GenerationTraceRecord {
+  return row.body;
+}
+
+function mapGenerationCheckpoint(row: typeof generationCheckpointsTable.$inferSelect): GenerationCheckpointRecord {
+  return {
+    id: row.id,
+    runId: row.runId,
+    nodeName: row.nodeName,
+    state: row.state,
+    createdAt: row.createdAt.toISOString()
   };
 }
 

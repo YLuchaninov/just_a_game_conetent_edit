@@ -1,11 +1,13 @@
 import cors from "@fastify/cors";
-import Fastify from "fastify";
+import multipart from "@fastify/multipart";
+import Fastify, { type FastifyRequest } from "fastify";
 import { z } from "zod";
 
 import { getHealthSchemaSummary } from "@frontier-forge/schemas";
 
 import { getAllowedCorsOrigins, type AppEnv } from "./env.js";
 import { createProductService, ProductHttpError, type ProductService } from "./product-service.js";
+import { readStoredZip } from "./product-zip.js";
 
 const IdParamSchema = z.object({
   id: z.string().min(1)
@@ -13,6 +15,11 @@ const IdParamSchema = z.object({
 
 const PackParamsSchema = z.object({
   packId: z.string().min(1)
+});
+
+const PackVersionParamsSchema = z.object({
+  packId: z.string().min(1),
+  version: z.coerce.number().int().positive()
 });
 
 const ExportParamsSchema = z.object({
@@ -28,6 +35,8 @@ const ListQuerySchema = z.object({
   packId: z.string().min(1).optional()
 });
 
+const maxImportFileBytes = 10 * 1024 * 1024;
+
 export function buildServer(env: AppEnv, service: ProductService = createProductService()) {
   const server = Fastify({
     logger: env.NODE_ENV !== "test"
@@ -36,6 +45,12 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
   const allowedCorsOrigins = getAllowedCorsOrigins(env);
   void server.register(cors, {
     origin: allowedCorsOrigins.length > 0 ? allowedCorsOrigins : false
+  });
+  void server.register(multipart, {
+    limits: {
+      fileSize: maxImportFileBytes,
+      files: 1
+    }
   });
 
   server.get("/health", async (_request, reply) => {
@@ -75,6 +90,10 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
     project: await service.createProject(request.body)
   }));
 
+  server.post("/api/projects/import", async (request) => {
+    return service.importProjectArchive(await parseProjectArchiveRequestPayload(request));
+  });
+
   server.get("/api/projects/:id", async (request, reply) => {
     const { id } = IdParamSchema.parse(request.params);
     const project = await service.repository.getProject(id);
@@ -87,6 +106,20 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
   server.patch("/api/projects/:id", async (request) => {
     const { id } = IdParamSchema.parse(request.params);
     return { project: await service.updateProject(id, request.body) };
+  });
+
+  server.delete("/api/projects/:id", async (request) => {
+    const { id } = IdParamSchema.parse(request.params);
+    return service.deleteProject(id);
+  });
+
+  server.post("/api/projects/:id/export", async (request, reply) => {
+    const { id } = IdParamSchema.parse(request.params);
+    const archive = await service.exportProjectArchive(id);
+    return reply
+      .header("content-type", archive.contentType)
+      .header("content-disposition", `attachment; filename="${archive.filename}"`)
+      .send(Buffer.from(archive.bytes));
   });
 
   server.get("/api/projects/:id/packs", async (request) => {
@@ -102,6 +135,29 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
   server.post("/api/packs", async (request) => service.generatePack(request.body));
 
   server.post("/api/packs/generate", async (request) => service.generatePack(request.body));
+
+  server.post("/api/projects/:id/packs/import", async (request) => {
+    const { id } = IdParamSchema.parse(request.params);
+    return service.importPack(id, await parseImportRequestPayload(request));
+  });
+
+  server.get("/api/packs/:packId/source.json", async (request, reply) => {
+    const { packId } = PackParamsSchema.parse(request.params);
+    const source = await service.getPackSource(packId);
+    return reply
+      .header("content-type", "application/json; charset=utf-8")
+      .header("content-disposition", `attachment; filename="${source.filename}"`)
+      .send(JSON.stringify(source.pack, null, 2));
+  });
+
+  server.get("/api/packs/:packId/versions/:version/source.json", async (request, reply) => {
+    const { packId, version } = PackVersionParamsSchema.parse(request.params);
+    const source = await service.getPackVersionSource(packId, version);
+    return reply
+      .header("content-type", "application/json; charset=utf-8")
+      .header("content-disposition", `attachment; filename="${source.filename}"`)
+      .send(JSON.stringify(source.pack, null, 2));
+  });
 
   server.get("/api/packs/:packId", async (request, reply) => {
     const { packId } = PackParamsSchema.parse(request.params);
@@ -119,7 +175,17 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
 
   server.patch("/api/packs/:packId/entities", async (request) => {
     const { packId } = PackParamsSchema.parse(request.params);
-    return { pack: await service.updateEntity(packId, request.body) };
+    return service.updateEntity(packId, request.body);
+  });
+
+  server.post("/api/packs/:packId/entities", async (request) => {
+    const { packId } = PackParamsSchema.parse(request.params);
+    return service.createEntity(packId, request.body);
+  });
+
+  server.delete("/api/packs/:packId/entities", async (request) => {
+    const { packId } = PackParamsSchema.parse(request.params);
+    return service.deleteEntity(packId, request.body);
   });
 
   server.get("/api/packs/:packId/versions", async (request) => {
@@ -194,6 +260,27 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
       .send(`event: run\nid: ${run.id}\ndata: ${JSON.stringify(run)}\n\n`);
   });
 
+  server.get("/api/runs/:id/generation-trace", async (request, reply) => {
+    const { id } = IdParamSchema.parse(request.params);
+    const trace = await service.getGenerationTrace(id);
+    if (trace === undefined) {
+      return reply.code(404).send({ error: `Generation trace for run ${id} was not found.` });
+    }
+    return { trace };
+  });
+
+  server.get("/api/runs/:id/generation-trace.json", async (request, reply) => {
+    const { id } = IdParamSchema.parse(request.params);
+    const trace = await service.getGenerationTrace(id);
+    if (trace === undefined) {
+      return reply.code(404).send({ error: `Generation trace for run ${id} was not found.` });
+    }
+    return reply
+      .header("content-type", "application/json; charset=utf-8")
+      .header("content-disposition", `attachment; filename="${id}_generation_trace.json"`)
+      .send(JSON.stringify(trace, null, 2));
+  });
+
   server.get("/api/exports", async (request) => {
     const { packId } = ListQuerySchema.parse(request.query);
     return { exports: await service.listExports(packId) };
@@ -213,15 +300,21 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
   });
 
   server.get("/api/workspace", async (request) => {
-    const { packId } = ListQuerySchema.parse(request.query);
-    return service.buildPackState(packId);
+    const { projectId, packId } = ListQuerySchema.parse(request.query);
+    return service.buildPackState({
+      ...(projectId === undefined ? {} : { projectId }),
+      ...(packId === undefined ? {} : { packId })
+    });
   });
 
   server.get("/api/ops", async () => service.buildOpsSnapshot(env.S3_BUCKET));
 
   server.setErrorHandler((error, _request, reply) => {
     if (error instanceof ProductHttpError) {
-      return reply.code(error.statusCode).send({ error: error.message });
+      return reply.code(error.statusCode).send({
+        error: error.message,
+        ...(error.details ?? {})
+      });
     }
     if (error instanceof z.ZodError) {
       return reply.code(400).send({
@@ -233,6 +326,137 @@ export function buildServer(env: AppEnv, service: ProductService = createProduct
   });
 
   return server;
+}
+
+async function parseImportRequestPayload(request: FastifyRequest): Promise<unknown> {
+  if (!request.isMultipart()) {
+    return request.body;
+  }
+  const file = await request.file();
+  if (file === undefined) {
+    throw new ProductHttpError(400, "Import upload must include one campaign file.");
+  }
+  const fields = file.fields as Record<string, { value?: unknown }>;
+  const filename = file.filename;
+  const fileKind = detectImportFileKind(filename, file.mimetype);
+  let bytes: Buffer;
+  try {
+    bytes = await file.toBuffer();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Import file could not be read.";
+    if (message.toLowerCase().includes("maxfilesize") || message.toLowerCase().includes("too large")) {
+      throw new ProductHttpError(413, `Import file exceeds ${String(maxImportFileBytes)} bytes.`);
+    }
+    throw new ProductHttpError(400, message);
+  }
+  if (bytes.byteLength > maxImportFileBytes) {
+    throw new ProductHttpError(413, `Import file exceeds ${String(maxImportFileBytes)} bytes.`);
+  }
+
+  if (fileKind === "json") {
+    return {
+      source: bytes.toString("utf8"),
+      dryRun: formBoolean(fields.dryRun?.value, true),
+      mode: formString(fields.mode?.value) ?? "create_new_pack",
+      targetPackId: formString(fields.targetPackId?.value),
+      filename,
+      fileKind
+    };
+  }
+
+  let files;
+  try {
+    files = readStoredZip(bytes);
+  } catch (error) {
+    throw new ProductHttpError(400, error instanceof Error ? error.message : "ZIP import failed.");
+  }
+  const content = files.find((item) => item.path === "content_pack.json" || item.path.endsWith("/content_pack.json"));
+  if (content === undefined) {
+    throw new ProductHttpError(422, "ZIP import must contain content_pack.json.");
+  }
+  return {
+    source: content.body,
+    dryRun: formBoolean(fields.dryRun?.value, true),
+    mode: formString(fields.mode?.value) ?? "create_new_pack",
+    targetPackId: formString(fields.targetPackId?.value),
+    filename,
+    fileKind,
+    manifestSummary: {
+      fileCount: files.length,
+      paths: files.map((item) => item.path)
+    }
+  };
+}
+
+async function parseProjectArchiveRequestPayload(request: FastifyRequest): Promise<unknown> {
+  if (!request.isMultipart()) {
+    return request.body;
+  }
+  const file = await request.file();
+  if (file === undefined) {
+    throw new ProductHttpError(400, "Project archive import must include one archive file.");
+  }
+  const fields = file.fields as Record<string, { value?: unknown }>;
+  const filename = file.filename;
+  const fileKind = detectImportFileKind(filename, file.mimetype);
+  let bytes: Buffer;
+  try {
+    bytes = await file.toBuffer();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Project archive file could not be read.";
+    if (message.toLowerCase().includes("maxfilesize") || message.toLowerCase().includes("too large")) {
+      throw new ProductHttpError(413, `Project archive exceeds ${String(maxImportFileBytes)} bytes.`);
+    }
+    throw new ProductHttpError(400, message);
+  }
+  if (bytes.byteLength > maxImportFileBytes) {
+    throw new ProductHttpError(413, `Project archive exceeds ${String(maxImportFileBytes)} bytes.`);
+  }
+  if (fileKind === "json") {
+    return {
+      source: bytes.toString("utf8"),
+      dryRun: formBoolean(fields.dryRun?.value, true),
+      filename,
+      fileKind
+    };
+  }
+
+  let files;
+  try {
+    files = readStoredZip(bytes);
+  } catch (error) {
+    throw new ProductHttpError(400, error instanceof Error ? error.message : "Project archive ZIP import failed.");
+  }
+  return {
+    source: { files },
+    dryRun: formBoolean(fields.dryRun?.value, true),
+    filename,
+    fileKind,
+    manifestSummary: {
+      fileCount: files.length,
+      paths: files.map((item) => item.path)
+    }
+  };
+}
+
+function detectImportFileKind(filename: string, mimetype: string): "json" | "zip" {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".json") || mimetype === "application/json" || mimetype === "text/json") {
+    return "json";
+  }
+  if (lower.endsWith(".zip") || mimetype === "application/zip" || mimetype === "application/x-zip-compressed") {
+    return "zip";
+  }
+  throw new ProductHttpError(415, "Import upload must be a .json or .zip file.");
+}
+
+function formString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function formBoolean(value: unknown, fallback: boolean): boolean {
+  if (typeof value !== "string") return fallback;
+  return value === "true" || value === "1";
 }
 
 function buildOpenApiDocument() {
@@ -247,6 +471,12 @@ function buildOpenApiDocument() {
     in: "path",
     required: true,
     schema: { type: "string", minLength: 1 }
+  };
+  const versionParam = {
+    name: "version",
+    in: "path",
+    required: true,
+    schema: { type: "integer", minimum: 1 }
   };
   const exportIdParam = {
     name: "exportId",
@@ -281,29 +511,74 @@ function buildOpenApiDocument() {
         get: operation("List projects", {}, response("200", "Project list", "ProjectsResponse")),
         post: operation("Create project", request("ProjectInput"), response("200", "Created project", "ProjectResponse"), errorResponses())
       },
+      "/api/projects/import": {
+        post: operation("Import project archive", request("ProjectArchiveImportRequest"), response("200", "Project archive import preview or commit", "ProjectArchiveImportResponse"), errorResponses("400", "409", "422"))
+      },
       "/api/projects/{id}": {
         get: operation("Get project", { parameters: [idParam] }, response("200", "Project", "ProjectResponse"), notFoundResponse()),
-        patch: operation("Update project", { parameters: [idParam], requestBody: request("ProjectInput") }, response("200", "Updated project", "ProjectResponse"), errorResponses())
+        patch: operation("Update project", { parameters: [idParam], requestBody: request("ProjectInput") }, response("200", "Updated project", "ProjectResponse"), errorResponses()),
+        delete: operation("Delete project", { parameters: [idParam] }, response("200", "Deleted project", "ProjectDeletionResponse"), errorResponses("404", "503"))
+      },
+      "/api/projects/{id}/export": {
+        post: {
+          ...operation("Export project archive ZIP", { parameters: [idParam] }, {}, notFoundResponse()),
+          responses: {
+            "200": {
+              description: "Project archive ZIP",
+              content: { "application/zip": { schema: { type: "string", format: "binary" } } }
+            },
+            ...notFoundResponse()
+          }
+        }
       },
       "/api/projects/{id}/packs": {
         get: operation("List project packs", { parameters: [idParam] }, response("200", "Pack list", "PacksResponse"))
       },
+      "/api/projects/{id}/packs/import": {
+        post: operation("Import campaign source", { parameters: [idParam], requestBody: request("ImportPackRequest") }, response("200", "Import preview or commit", "ImportPackResponse"), errorResponses("400", "404", "409", "422"))
+      },
       "/api/packs": {
         get: operation("List packs", { parameters: [projectIdQuery] }, response("200", "Pack list", "PacksResponse")),
-        post: operation("Generate pack", request("AdventureBrief"), response("200", "Generated pack", "PackWorkflowResponse"), errorResponses("422", "503"))
+        post: operation("Generate pack", request("GenerationRequest"), response("200", "Generated pack", "PackWorkflowResponse"), errorResponses("422", "503"))
       },
       "/api/packs/generate": {
-        post: operation("Generate pack", request("AdventureBrief"), response("200", "Generated pack", "PackWorkflowResponse"), errorResponses("422", "503"))
+        post: operation("Generate pack", request("GenerationRequest"), response("200", "Generated pack", "PackWorkflowResponse"), errorResponses("422", "503"))
+      },
+      "/api/packs/{packId}/source.json": {
+        get: {
+          ...operation("Download editable campaign source", { parameters: [packIdParam] }, {}, notFoundResponse()),
+          responses: {
+            "200": {
+              description: "Editable content pack JSON",
+              content: { "application/json": { schema: ref("ContentPack") } }
+            },
+            ...notFoundResponse()
+          }
+        }
       },
       "/api/packs/{packId}": {
         get: operation("Get pack", { parameters: [packIdParam] }, response("200", "Pack", "PackResponse"), notFoundResponse()),
         patch: operation("Replace pack content", { parameters: [packIdParam], requestBody: request("ContentPack") }, response("200", "Updated pack", "PackResponse"), errorResponses())
       },
       "/api/packs/{packId}/entities": {
-        patch: operation("Update one pack entity", { parameters: [packIdParam], requestBody: request("EntityUpdate") }, response("200", "Updated pack", "PackResponse"), errorResponses("404"))
+        patch: operation("Update one pack entity", { parameters: [packIdParam], requestBody: request("EntityUpdate") }, response("200", "Updated pack", "EntityMutationResponse"), errorResponses("404")),
+        post: operation("Create one pack entity", { parameters: [packIdParam], requestBody: request("EntityCreate") }, response("200", "Updated pack", "EntityMutationResponse"), errorResponses("404", "409")),
+        delete: operation("Delete one pack entity", { parameters: [packIdParam], requestBody: request("EntityDelete") }, response("200", "Updated pack", "EntityMutationResponse"), errorResponses("404"))
       },
       "/api/packs/{packId}/versions": {
         get: operation("List pack versions", { parameters: [packIdParam] }, response("200", "Pack versions", "VersionsResponse"), notFoundResponse())
+      },
+      "/api/packs/{packId}/versions/{version}/source.json": {
+        get: {
+          ...operation("Download editable campaign version source", { parameters: [packIdParam, versionParam] }, {}, notFoundResponse()),
+          responses: {
+            "200": {
+              description: "Editable content pack version JSON",
+              content: { "application/json": { schema: ref("ContentPack") } }
+            },
+            ...notFoundResponse()
+          }
+        }
       },
       "/api/packs/{packId}/validate": {
         post: operation("Validate pack", { parameters: [packIdParam] }, response("200", "Validation report", "ValidationResponse"), notFoundResponse())
@@ -343,6 +618,21 @@ function buildOpenApiDocument() {
           }
         }
       },
+      "/api/runs/{id}/generation-trace": {
+        get: operation("Get sanitized generation trace", { parameters: [idParam] }, response("200", "Generation trace", "GenerationTraceResponse"), notFoundResponse())
+      },
+      "/api/runs/{id}/generation-trace.json": {
+        get: {
+          ...operation("Download sanitized generation trace JSON", { parameters: [idParam] }, {}, notFoundResponse()),
+          responses: {
+            "200": {
+              description: "Sanitized generation trace JSON",
+              content: { "application/json": { schema: ref("GenerationTrace") } }
+            },
+            ...notFoundResponse()
+          }
+        }
+      },
       "/api/exports": {
         get: operation("List exports", { parameters: [packIdQuery] }, response("200", "Export list", "ExportsResponse"))
       },
@@ -360,7 +650,7 @@ function buildOpenApiDocument() {
         }
       },
       "/api/workspace": {
-        get: operation("Get editor workspace state", { parameters: [packIdQuery] }, response("200", "Workspace state", "WorkspaceResponse"))
+        get: operation("Get editor workspace state", { parameters: [projectIdQuery, packIdQuery] }, response("200", "Workspace state", "WorkspaceResponse"))
       },
       "/api/ops": {
         get: operation("Get operational snapshot", {}, response("200", "Operations snapshot", "OpsResponse"))
@@ -368,7 +658,18 @@ function buildOpenApiDocument() {
     },
     components: {
       schemas: {
-        ErrorResponse: objectSchema({ error: { type: "string" } }, ["error"]),
+        ErrorResponse: objectSchema({
+          error: { type: "string" },
+          provider: { type: "string" },
+          traceId: { type: "string" },
+          traceAvailable: { type: "boolean" },
+          attemptCount: { type: "integer", minimum: 0 },
+          finalFailureStage: { type: "string" },
+          failureKind: { type: "string" },
+          validationIssues: { type: "array", items: { type: "object", additionalProperties: true } },
+          attemptSummaries: { type: "array", items: ref("GenerationAttemptSummary") },
+          stageSummaries: { type: "array", items: ref("GenerationStageSummary") }
+        }, ["error"]),
         ValidationErrorResponse: objectSchema({
           error: { type: "string" },
           issues: { type: "array", items: { type: "object", additionalProperties: true } }
@@ -396,7 +697,9 @@ function buildOpenApiDocument() {
           status: { type: "string", enum: ["queued", "running", "succeeded", "failed"] },
           progress: { type: "integer", minimum: 0, maximum: 100 },
           detail: { type: "string" },
-          error: { type: "string" }
+          error: { type: "string" },
+          stale: { type: "boolean" },
+          staleReason: { type: "string" }
         }, ["id", "type", "status", "progress", "detail"]),
         ExportSummary: objectSchema({
           id: { type: "string" },
@@ -414,23 +717,154 @@ function buildOpenApiDocument() {
           premise: { type: "string" },
           tone: { type: "string" },
           playerLevel: { type: "integer" },
-          targetRunMinutes: { type: "integer" }
+          targetRunMinutes: { type: "integer" },
+          mode: { type: "string", enum: ["new", "regenerate"], default: "new" },
+          packId: { type: "string" }
         }, ["title", "premise", "tone", "playerLevel", "targetRunMinutes"]),
+        GenerationSettings: objectSchema({
+          targetNodeCount: { type: "integer", minimum: 3, maximum: 20 },
+          targetActivityCount: { type: "integer", minimum: 3, maximum: 40 },
+          targetClueCount: { type: "integer", minimum: 3, maximum: 40 },
+          targetFinaleCount: { type: "integer", minimum: 1, maximum: 8 },
+          mustInclude: { type: "string" },
+          avoid: { type: "string" },
+          designNotes: { type: "string" }
+        }),
+        GenerationRequest: objectSchema({
+          projectId: { type: "string" },
+          mode: { type: "string", enum: ["new", "regenerate"], default: "new" },
+          packId: { type: "string" },
+          brief: ref("AdventureBrief"),
+          title: { type: "string" },
+          premise: { type: "string" },
+          tone: { type: "string" },
+          playerLevel: { type: "integer" },
+          targetRunMinutes: { type: "integer" },
+          generationSettings: ref("GenerationSettings")
+        }),
+        ImportPackRequest: objectSchema({
+          source: { oneOf: [{ type: "object", additionalProperties: true }, { type: "string" }] },
+          dryRun: { type: "boolean", default: true },
+          mode: { type: "string", enum: ["create_new_pack", "new_version_existing"] },
+          targetPackId: { type: "string" },
+          filename: { type: "string" }
+        }, ["source"]),
+        ProjectArchiveImportRequest: objectSchema({
+          source: { oneOf: [{ type: "object", additionalProperties: true }, { type: "string" }] },
+          dryRun: { type: "boolean", default: true },
+          filename: { type: "string" },
+          fileKind: { type: "string", enum: ["json", "zip"] }
+        }, ["source"]),
+        ProjectArchiveImportResponse: recordSchema(),
+        ProjectDeletionResponse: objectSchema({
+          projectId: { type: "string" },
+          deletedPackIds: { type: "array", items: { type: "string" } },
+          deletedRunIds: { type: "array", items: { type: "string" } },
+          deletedExportObjectKeys: { type: "array", items: { type: "string" } }
+        }, ["projectId", "deletedPackIds", "deletedRunIds", "deletedExportObjectKeys"]),
+        ChangeSummary: objectSchema({
+          changed: { type: "boolean" },
+          comparedToPackId: { type: "string" },
+          summary: { type: "string" },
+          counts: { type: "object", additionalProperties: { type: "integer" } },
+          deltas: { type: "object", additionalProperties: { type: "integer" } },
+          addedNodeTitles: { type: "array", items: { type: "string" } },
+          removedNodeTitles: { type: "array", items: { type: "string" } },
+          renamedNodeTitles: { type: "array", items: { type: "string" } }
+        }, ["changed", "summary", "counts", "deltas", "addedNodeTitles", "removedNodeTitles", "renamedNodeTitles"]),
         ContentPack: recordSchema(),
         EntityUpdate: objectSchema({
           entityKind: { type: "string" },
           entityId: { type: "string" },
           body: { type: "object", additionalProperties: true }
         }, ["entityKind", "entityId", "body"]),
+        EntityCreate: objectSchema({
+          entityKind: { type: "string" },
+          body: { type: "object", additionalProperties: true }
+        }, ["entityKind", "body"]),
+        EntityDelete: objectSchema({
+          entityKind: { type: "string" },
+          entityId: { type: "string" },
+          body: { type: "object", additionalProperties: true }
+        }, ["entityKind", "entityId"]),
+        EntityMutationResponse: objectSchema({
+          pack: ref("PackRecord"),
+          validationReport: ref("ValidationReport")
+        }, ["pack", "validationReport"]),
         SimulationRequest: objectSchema({ runs: { type: "integer", minimum: 1, maximum: 500, default: 50 } }),
         ApprovalInput: objectSchema({ comment: { type: "string" } }),
         ValidationReport: recordSchema(),
         SimulationSummary: recordSchema(),
+        GenerationAttemptSummary: objectSchema({
+          attempt: { type: "integer", minimum: 1 },
+          status: { type: "string", enum: ["succeeded", "repaired", "failed"] },
+          failureKind: { type: "string" },
+          message: { type: "string" },
+          issueCodes: { type: "array", items: { type: "string" } },
+          issueMessages: { type: "array", items: { type: "string" } },
+          repairApplied: { type: "boolean" },
+          repairSummary: { type: "array", items: { type: "string" } },
+          failureStage: { type: "string" }
+        }, ["attempt", "status", "message", "issueCodes", "issueMessages", "repairApplied", "repairSummary"]),
+        GenerationStageSummary: objectSchema({
+          stage: { type: "string" },
+          status: { type: "string", enum: ["succeeded", "repaired", "failed"] },
+          attemptCount: { type: "integer", minimum: 1 },
+          issueCodes: { type: "array", items: { type: "string" } },
+          repairApplied: { type: "boolean" },
+          message: { type: "string" },
+          checkpointId: { type: "string" }
+        }, ["stage", "status", "attemptCount", "issueCodes", "repairApplied", "message"]),
+        GenerationTrace: recordSchema(),
+        GenerationTraceResponse: objectSchema({ trace: ref("GenerationTrace") }, ["trace"]),
         ProjectResponse: objectSchema({ project: ref("Project") }, ["project"]),
         ProjectsResponse: objectSchema({ projects: arrayOf("Project") }, ["projects"]),
         PackResponse: objectSchema({ pack: ref("PackRecord") }, ["pack"]),
         PacksResponse: objectSchema({ packs: arrayOf("PackRecord") }, ["packs"]),
-        PackWorkflowResponse: objectSchema({ run: ref("Run"), pack: ref("PackRecord") }, ["run", "pack"]),
+        PackWorkflowResponse: objectSchema({
+          run: ref("Run"),
+          pack: ref("PackRecord"),
+          version: ref("PackVersion"),
+          createdNewPack: { type: "boolean" },
+          changedSummary: ref("ChangeSummary"),
+          provider: { type: "string" },
+          workflowVersion: { type: "string" },
+          generationMode: { type: "string", enum: ["staged"] },
+          durationMs: { type: "integer", minimum: 0 },
+          appliedSettings: ref("GenerationSettings"),
+          settingsWarnings: { type: "array", items: { type: "string" } },
+          traceId: { type: "string" },
+          traceAvailable: { type: "boolean" },
+          finalFailureStage: { type: "string" },
+          attemptCount: { type: "integer", minimum: 1 },
+          repairApplied: { type: "boolean" },
+          repairSummary: { type: "array", items: { type: "string" } },
+          attemptSummaries: { type: "array", items: ref("GenerationAttemptSummary") },
+          stageSummaries: { type: "array", items: ref("GenerationStageSummary") }
+        }, ["run", "pack", "version", "createdNewPack", "changedSummary", "provider", "workflowVersion", "generationMode", "durationMs", "appliedSettings", "settingsWarnings", "attemptCount", "repairApplied", "repairSummary", "attemptSummaries", "stageSummaries"]),
+        ImportPackResponse: objectSchema({
+          dryRun: { type: "boolean" },
+          mode: { type: "string" },
+          fileKind: { type: "string", enum: ["json", "zip"] },
+          manifestSummary: objectSchema({
+            fileCount: { type: "integer", minimum: 0 },
+            paths: { type: "array", items: { type: "string" } }
+          }, ["fileCount", "paths"]),
+          projectId: { type: "string" },
+          targetPackId: { type: "string" },
+          incomingPackId: { type: "string" },
+          resolvedPackId: { type: "string" },
+          createdNewPack: { type: "boolean" },
+          validationReport: ref("ValidationReport"),
+          conflicts: { type: "array", items: { type: "string" } },
+          warnings: { type: "array", items: { type: "string" } },
+          changedSummary: ref("ChangeSummary"),
+          diffSummary: ref("ChangeSummary"),
+          canCommit: { type: "boolean" },
+          commitBlockedReason: { type: "string" },
+          pack: ref("PackRecord"),
+          version: ref("PackVersion")
+        }, ["dryRun", "mode", "fileKind", "projectId", "incomingPackId", "resolvedPackId", "createdNewPack", "validationReport", "conflicts", "warnings", "changedSummary", "diffSummary", "canCommit"]),
         VersionsResponse: objectSchema({ versions: arrayOf("PackVersion") }, ["versions"]),
         ValidationResponse: objectSchema({ run: ref("Run"), pack: ref("PackRecord"), validationReport: ref("ValidationReport") }, ["run", "pack", "validationReport"]),
         RepairResponse: objectSchema({ run: ref("Run"), pack: ref("PackRecord"), validationReport: ref("ValidationReport"), applied: { type: "array", items: { type: "string" } } }, ["run", "pack", "validationReport", "applied"]),

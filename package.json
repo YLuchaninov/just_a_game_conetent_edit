@@ -28,6 +28,7 @@
     "test": "turbo test",
     "test:coverage": "turbo test -- --coverage",
     "test:e2e": "pnpm --filter @frontier-forge/editor test:e2e",
+    "test:e2e:isolated": "PRODUCT_TEST_ISOLATED=1 pnpm --filter @frontier-forge/editor test:e2e",
     "product:test": "node scripts/product-test.mjs",
     "audit:high": "pnpm audit --audit-level high",
     "sbom": "node scripts/generate-sbom.mjs",

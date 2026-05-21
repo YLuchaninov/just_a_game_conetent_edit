@@ -13,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@frontier-forge/schemas": "workspace:*"
+    "@frontier-forge/schemas": "workspace:*",
+    "@langchain/langgraph": "^1.3.2"
   }
 }

@@ -134,6 +134,13 @@
   color: #233047;
 }
 
+.buttonRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .statusbar {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -215,6 +222,10 @@
 
 .twoColumnWide {
   grid-template-columns: minmax(300px, 0.85fr) minmax(0, 1.15fr);
+}
+
+.singlePanel {
+  margin-top: 12px;
 }
 
 .workspaceGrid {
@@ -357,6 +368,7 @@
 }
 
 .field input,
+.field select,
 .field textarea,
 .searchBox input,
 .jsonEditor {
@@ -367,6 +379,66 @@
   color: #162033;
   padding: 9px;
   font: inherit;
+}
+
+.field input[readonly] {
+  background: #f6f8fb;
+  color: #64748b;
+}
+
+.inlineForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.inlineForm input {
+  min-width: 0;
+  border: 1px solid #cfd8e4;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #162033;
+  padding: 9px;
+  font: inherit;
+}
+
+.compactActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.structuredFields {
+  display: grid;
+  gap: 4px;
+}
+
+.structuredList,
+.effectGroup {
+  display: grid;
+  gap: 10px;
+}
+
+.structuredItem,
+.effectRow {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.effectGroup {
+  padding: 8px 0;
+}
+
+.effectGroup > strong {
+  color: #334155;
+  font-size: 13px;
 }
 
 .formGrid {
@@ -390,9 +462,69 @@
   font-size: 13px;
 }
 
-.timelineItem span:last-child {
+.timelineItem span,
+.timelineItem small {
   color: #64748b;
   overflow-wrap: anywhere;
+}
+
+.timelineItem small {
+  grid-column: 3;
+  font-size: 11px;
+}
+
+.resultCard {
+  display: grid;
+  gap: 8px;
+}
+
+.failureCard {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #f4a199;
+  border-radius: 8px;
+  background: #fff8f7;
+}
+
+.tracePanel {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #f8fbff;
+}
+
+.traceAttempt {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #dbeafe;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.resultHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.resultMetrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.resultMetrics .metricTile {
+  min-height: 66px;
+  padding: 10px;
+}
+
+.resultMetrics .metricTile strong {
+  font-size: 18px;
 }
 
 .entityGrid {
@@ -547,5 +679,9 @@
 
   .topActions {
     justify-content: flex-start;
+  }
+
+  .resultMetrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

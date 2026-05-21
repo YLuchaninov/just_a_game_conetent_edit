@@ -67,6 +67,7 @@ services:
     environment:
       API_HOST: 0.0.0.0
       API_PORT: 4000
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://0.0.0.0:3000
       DATABASE_URL: postgresql://frontier:frontier@postgres:5432/frontier_forge
       REDIS_URL: redis://redis:6379
       S3_ENDPOINT: http://minio:9000

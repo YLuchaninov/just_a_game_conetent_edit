@@ -1,4 +1,5 @@
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
@@ -27,6 +28,7 @@ export type ExportStorage = {
   putObject(key: string, bytes: Uint8Array): Promise<void>;
   getObject(key: string): Promise<Uint8Array | undefined>;
   headObject(key: string): Promise<{ readonly key: string; readonly size: number } | undefined>;
+  deleteObject(key: string): Promise<void>;
   listObjects(prefix?: string): Promise<readonly ExportStorageObject[]>;
   getHealth(): Promise<ExportStorageHealth>;
 };
@@ -102,6 +104,14 @@ export function createMinioExportStorage(config: MinioExportStorageConfig): Expo
         throw error;
       }
     },
+    async deleteObject(key) {
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: config.bucket,
+          Key: key
+        })
+      );
+    },
     async listObjects(prefix = "") {
       const response = await client.send(
         new ListObjectsV2Command({
@@ -149,6 +159,10 @@ export function createInMemoryExportStorage(bucket = "frontier-forge-test"): Exp
     headObject(key) {
       const bytes = objects.get(key);
       return Promise.resolve(bytes === undefined ? undefined : { key, size: bytes.byteLength });
+    },
+    deleteObject(key) {
+      objects.delete(key);
+      return Promise.resolve();
     },
     listObjects(prefix = "") {
       return Promise.resolve(

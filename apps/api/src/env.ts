@@ -62,6 +62,12 @@ const EnvSchema = EnvBaseSchema.superRefine((value, context) => {
   }
 });
 
+const localCorsOrigins = [
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "http://0.0.0.0:3000"
+];
+
 export type AppEnv = z.infer<typeof EnvBaseSchema>;
 
 export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
@@ -80,7 +86,7 @@ export function getAllowedCorsOrigins(env: Pick<AppEnv, "CORS_ORIGINS" | "NODE_E
   }
 
   if (env.NODE_ENV === "development" || env.NODE_ENV === "test") {
-    return ["http://localhost:3000", "http://127.0.0.1:3000"];
+    return localCorsOrigins;
   }
 
   return [];

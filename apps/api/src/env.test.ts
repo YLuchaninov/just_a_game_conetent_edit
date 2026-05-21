@@ -56,5 +56,6 @@ describe("runtime env", () => {
       })
     ).toEqual(["https://editor.example.com", "https://ops.example.com"]);
     expect(getAllowedCorsOrigins({ NODE_ENV: "test", CORS_ORIGINS: "" })).toContain("http://localhost:3000");
+    expect(getAllowedCorsOrigins({ NODE_ENV: "development", CORS_ORIGINS: "" })).toContain("http://0.0.0.0:3000");
   });
 });

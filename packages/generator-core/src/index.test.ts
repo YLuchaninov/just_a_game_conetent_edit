@@ -8,9 +8,14 @@ import {
   createGeminiUnavailableAdapter,
   GeminiGenerationError,
   generateDeterministicPack,
+  runStagedGeneration,
   repairContentPack,
   simulateContentPack,
+  assembleContentPack,
+  validateEvidenceLayer,
   validateExportReadiness,
+  validateGraphScaffold,
+  validateResolutionLayer,
   validateContentPack
 } from "./index.js";
 
@@ -49,6 +54,26 @@ describe("deterministic product fixture generation", () => {
     expect(pack.environmentProps.every((prop) => prop.stateTransitions.length > 0)).toBe(true);
     expect(pack.crisis.stakes.length).toBeGreaterThan(0);
     expect(pack.storyBadges.length).toBeGreaterThan(0);
+    expect(report).toMatchObject({ status: "pass", score: 100, issues: [] });
+  });
+
+  it("uses generation settings for deterministic fixture shape", () => {
+    const pack = generateDeterministicPack(brief, {
+      targetNodeCount: 9,
+      targetActivityCount: 12,
+      targetClueCount: 11,
+      targetFinaleCount: 4,
+      mustInclude: "silver bell",
+      avoid: "dead ends",
+      designNotes: "More optional investigation beats."
+    });
+    const report = validateContentPack(pack, new Date("2026-05-19T00:00:00.000Z"));
+
+    expect(pack.nodes).toHaveLength(9);
+    expect(pack.activities).toHaveLength(12);
+    expect(pack.clues).toHaveLength(11);
+    expect(pack.finalOutcomes).toHaveLength(4);
+    expect(pack.provenance.workflowVersion).toContain("settings-9-12-11-4");
     expect(report).toMatchObject({ status: "pass", score: 100, issues: [] });
   });
 
@@ -326,6 +351,170 @@ describe("deterministic product fixture generation", () => {
     expect(validateContentPack(repair.pack).status).toBe("pass");
   });
 
+  it("repairs recurring Gemini domain validation gaps", () => {
+    const pack = generateDeterministicPack(brief);
+    const firstActivityId = pack.activities[0]?.id;
+    const secondActivityId = pack.activities[1]?.id;
+    const conflictId = pack.activities.find((activity) => activity.type === "conflict")?.id;
+    const broken = {
+      ...pack,
+      clues: pack.clues.map((clue, index) =>
+        index === 0 ? { ...clue, supportsClaimIds: [] } : clue
+      ),
+      activities: pack.activities.map((activity) => ({
+        ...activity,
+        options: activity.options.map((option) => ({
+          ...option,
+          approach: activity.id === conflictId ? "force" as const : option.approach,
+          successEffects: option.successEffects
+            .filter((effect) => !(effect.type === "addClaim" && effect.targetId === "claim_escape"))
+            .filter((effect) => activity.id === firstActivityId ? effect.type !== "recap" : true),
+          failureEffects: activity.id === firstActivityId
+            ? option.failureEffects.filter((effect) => effect.type !== "recap")
+            : activity.id === secondActivityId
+            ? [{ type: "recap" as const, targetId: "recap_cost" }]
+            : option.failureEffects
+        }))
+      }))
+    };
+
+    const report = validateContentPack(broken);
+    expect(report.issues.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining([
+        "design.activity_without_recap",
+        "design.failure_dead_end",
+        "design.conflict_without_noncombat_option",
+        "design.claim_not_acquireable",
+        "design.clue_without_claim_support"
+      ])
+    );
+
+    const repair = repairContentPack(broken, report, new Date("2026-05-19T00:00:00.000Z"));
+
+    expect(repair.applied).toEqual(expect.arrayContaining([
+      expect.stringContaining("Added recap"),
+      expect.stringContaining("Added costly failure progress"),
+      expect.stringContaining("Converted one option"),
+      expect.stringContaining("Granted claim claim_escape"),
+      expect.stringContaining("Linked clue")
+    ]));
+    expect(validateContentPack(repair.pack).status).toBe("pass");
+  });
+
+  it("validates staged scaffold, evidence, and resolution layers", () => {
+    const pack = generateDeterministicPack(brief);
+    const scaffold = {
+      packId: pack.packId,
+      title: pack.title,
+      brief: pack.brief,
+      crisis: pack.crisis,
+      nodes: pack.nodes,
+      edges: pack.edges,
+      roughStoryBeats: pack.nodes.map((node) => node.title)
+    };
+    const evidence = {
+      activities: pack.activities,
+      environmentProps: pack.environmentProps,
+      clues: pack.clues,
+      claims: pack.claims
+    };
+    const resolution = {
+      finalOutcomes: pack.finalOutcomes,
+      recapAtoms: pack.recapAtoms,
+      storyBadges: pack.storyBadges
+    };
+
+    expect(validateGraphScaffold({ ...scaffold, edges: [] }).issues.map((issue) => issue.code))
+      .toContain("graph.dead_end_node");
+    expect(validateEvidenceLayer(scaffold, {
+      ...evidence,
+      clues: evidence.clues.map((clue, index) => index === 0 ? { ...clue, supportsClaimIds: [] } : clue)
+    }).issues.map((issue) => issue.code)).toContain("design.clue_without_claim_support");
+    expect(validateResolutionLayer(evidence, {
+      ...resolution,
+      finalOutcomes: resolution.finalOutcomes.slice(0, 1)
+    }).issues.map((issue) => issue.code)).toContain("design.too_few_final_outcomes");
+  });
+
+  it("runs deterministic staged generation through the LangGraph workflow", async () => {
+    const stageEvents: string[] = [];
+    const state = await runStagedGeneration({
+      generator: {
+        kind: "deterministic",
+        generatePack(input, context) {
+          return Promise.resolve(generateDeterministicPack(input, context?.settings));
+        }
+      },
+      brief,
+      context: {
+        settings: {
+          targetNodeCount: 8,
+          targetActivityCount: 10,
+          targetClueCount: 9,
+          targetFinaleCount: 3,
+          mustInclude: "bell ore",
+          avoid: "",
+          designNotes: ""
+        }
+      },
+      onStageEvent(event) {
+        stageEvents.push(event.stage);
+      }
+    });
+
+    expect(stageEvents).toEqual(expect.arrayContaining([
+      "graph_scaffold",
+      "evidence",
+      "resolution",
+      "final_validation",
+      "persist_pack_version"
+    ]));
+    expect(state.pack).toBeDefined();
+    expect(validateContentPack(state.pack).status).toBe("pass");
+    if (state.scaffold === undefined || state.evidence === undefined || state.resolution === undefined) {
+      throw new Error("Staged generation did not return complete staged outputs.");
+    }
+    expect(assembleContentPack({
+      brief,
+      scaffold: state.scaffold,
+      evidence: state.evidence,
+      resolution: state.resolution,
+      provider: "deterministic"
+    })).toMatchObject({ provenance: { workflowVersion: "deterministic-langgraph-staged-v1" } });
+  });
+
+  it("repairs final-pack-only claim finale issues inside the staged workflow", async () => {
+    const valid = generateDeterministicPack(brief);
+    const orphanClaimId = valid.claims[0]?.id;
+    if (orphanClaimId === undefined) {
+      throw new Error("Deterministic fixture did not include a claim to orphan.");
+    }
+    const broken = {
+      ...valid,
+      finalOutcomes: valid.finalOutcomes.map((finale) => ({
+        ...finale,
+        requiredClaimIds: finale.requiredClaimIds.filter((claimId) => claimId !== orphanClaimId)
+      }))
+    };
+    expect(validateContentPack(broken).issues.map((issue) => issue.code)).toContain("design.claim_without_finale");
+
+    const state = await runStagedGeneration({
+      generator: {
+        kind: "gemini",
+        generatePack() {
+          return Promise.resolve(broken);
+        }
+      },
+      brief
+    });
+
+    expect(state.stageSummaries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: "final_validation", status: "failed" }),
+      expect.objectContaining({ stage: "final_repair", status: "repaired", repairApplied: true })
+    ]));
+    expect(validateContentPack(state.pack).status).toBe("pass");
+  });
+
   it("keeps Gemini optional for local tests", async () => {
     await expect(
       createGeminiUnavailableAdapter().generatePack(brief)
@@ -337,7 +526,7 @@ describe("deterministic product fixture generation", () => {
 
   it("adapts successful Gemini JSON into a validated pack with provenance", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
-      geminiResponse(JSON.stringify(brief))
+      geminiResponse(JSON.stringify(geminiPack()))
     );
     const adapter = createGeminiAdapter({
       apiKey: "test-key",
@@ -349,14 +538,16 @@ describe("deterministic product fixture generation", () => {
 
     expect(pack.provenance).toMatchObject({
       provider: "gemini",
-      workflowVersion: "gemini-brief-compiler-v1:gemini-2.5-pro",
+      workflowVersion: "gemini-content-pack-v1:gemini-2.5-pro",
       promptRegistryVersion: "frontier-forge-prompts@0.1.0"
     });
+    expect(validateContentPack(pack).status).toBe("pass");
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(fetchImpl.mock.calls[0]?.[0]).toEqual(expect.stringContaining("gemini-2.5-pro"));
     const rawBody = fetchImpl.mock.calls[0]?.[1]?.body;
     expect(typeof rawBody).toBe("string");
     const requestBody = JSON.parse(rawBody as string) as {
+      contents: Array<{ parts: Array<{ text: string }> }>;
       generationConfig: {
         responseMimeType?: string;
         responseJsonSchema?: {
@@ -367,25 +558,102 @@ describe("deterministic product fixture generation", () => {
     };
     expect(requestBody.generationConfig.responseMimeType).toBe("application/json");
     expect(requestBody.generationConfig.responseJsonSchema?.required).toEqual([
+      "schemaVersion",
+      "packId",
       "title",
-      "premise",
-      "tone",
-      "playerLevel",
-      "targetRunMinutes"
+      "brief",
+      "crisis",
+      "nodes",
+      "edges",
+      "activities",
+      "environmentProps",
+      "clues",
+      "claims",
+      "finalOutcomes",
+      "recapAtoms",
+      "storyBadges",
+      "provenance"
     ]);
-    expect(requestBody.generationConfig.responseJsonSchema?.propertyOrdering).toEqual([
-      "title",
-      "premise",
-      "tone",
-      "playerLevel",
-      "targetRunMinutes"
-    ]);
+    expect(requestBody.generationConfig.responseJsonSchema?.propertyOrdering?.[0]).toBe("schemaVersion");
+    expect(requestBody.contents[0]?.parts[0]?.text).toContain("Generation settings:");
+    expect(requestBody.contents[0]?.parts[0]?.text).toContain("Validation contract:");
+    expect(requestBody.contents[0]?.parts[0]?.text).toContain("Every claim must be granted by an addClaim effect");
+  });
+
+  it("includes generation settings and project context in the Gemini prompt", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      geminiResponse(JSON.stringify(geminiPack()))
+    );
+    const adapter = createGeminiAdapter({
+      apiKey: "test-key",
+      fetchImpl,
+      model: "gemini-2.5-pro"
+    });
+
+    await adapter.generatePack(brief, {
+      settings: {
+        targetNodeCount: 8,
+        targetActivityCount: 12,
+        targetClueCount: 10,
+        targetFinaleCount: 4,
+        mustInclude: "a bell tower",
+        avoid: "railroads",
+        designNotes: "Keep scenes short."
+      },
+      project: {
+        id: "project_prompt",
+        name: "Prompt Project",
+        worldBible: "The mine is under the old ridge.",
+        styleBible: "Clear tactical options."
+      }
+    });
+
+    const rawBody = fetchImpl.mock.calls[0]?.[1]?.body;
+    const requestBody = JSON.parse(rawBody as string) as { contents: Array<{ parts: Array<{ text: string }> }> };
+    const prompt = requestBody.contents[0]?.parts[0]?.text ?? "";
+    expect(prompt).toContain('"targetNodeCount": 8');
+    expect(prompt).toContain('"mustInclude": "a bell tower"');
+    expect(prompt).toContain('"worldBible": "The mine is under the old ridge."');
+    expect(prompt).toContain('"styleBible": "Clear tactical options."');
+  });
+
+  it("emits provider trace events for Gemini requests and parsed responses", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      geminiResponse(JSON.stringify(geminiPack()))
+    );
+    const requests: string[] = [];
+    const responses: Array<{ status: number; ok: boolean; responseText: string }> = [];
+    const parses: string[] = [];
+    const adapter = createGeminiAdapter({
+      apiKey: "test-key",
+      fetchImpl,
+      model: "gemini-2.5-pro"
+    });
+
+    await adapter.generatePack(brief, {
+      trace: {
+        recordProviderRequest(event) {
+          requests.push(event.prompt);
+        },
+        recordProviderResponse(event) {
+          responses.push(event);
+        },
+        recordProviderParse(event) {
+          parses.push(event.stage);
+        }
+      }
+    });
+
+    expect(requests[0]).toContain("Generation settings:");
+    expect(responses[0]).toMatchObject({ status: 200, ok: true });
+    expect(responses[0]?.responseText).toContain("candidates");
+    expect(parses).toContain("schema_passed");
   });
 
   it("retries retryable Gemini responses before succeeding", async () => {
     const fetchImpl = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(geminiResponse("{}", 503))
-      .mockResolvedValueOnce(geminiResponse(JSON.stringify(brief)));
+      .mockResolvedValueOnce(geminiResponse(JSON.stringify(geminiPack())));
     const adapter = createGeminiAdapter({
       apiKey: "test-key",
       fetchImpl,
@@ -398,6 +666,30 @@ describe("deterministic product fixture generation", () => {
       provenance: { provider: "gemini" }
     });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries malformed Gemini output with feedback before succeeding", async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(geminiResponse("{"))
+      .mockResolvedValueOnce(geminiResponse(JSON.stringify({ title: "x" })))
+      .mockResolvedValueOnce(geminiResponse(JSON.stringify(geminiPack())));
+    const adapter = createGeminiAdapter({
+      apiKey: "test-key",
+      fetchImpl,
+      maxAttempts: 3,
+      model: "gemini-2.5-pro",
+      retryDelayMs: 0
+    });
+
+    await expect(adapter.generatePack(brief)).resolves.toMatchObject({
+      provenance: { provider: "gemini" }
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    const thirdBody = JSON.parse(fetchImpl.mock.calls[2]?.[1]?.body as string) as { contents: Array<{ parts: Array<{ text: string }> }> };
+    const prompt = thirdBody.contents[0]?.parts[0]?.text ?? "";
+    expect(prompt).toContain("Previous attempt feedback");
+    expect(prompt).toContain('"failureKind": "json_parse"');
+    expect(prompt).toContain('"failureKind": "schema_invalid"');
   });
 
   it("does not retry non-retryable Gemini responses", async () => {
@@ -422,7 +714,8 @@ describe("deterministic product fixture generation", () => {
       createGeminiAdapter({
         apiKey: "test-key",
         fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(geminiResponse("{")),
-        model: "gemini-2.5-pro"
+        model: "gemini-2.5-pro",
+        maxAttempts: 1
       }).generatePack(brief)
     ).rejects.toThrow("Gemini response was not valid JSON");
 
@@ -430,15 +723,17 @@ describe("deterministic product fixture generation", () => {
       createGeminiAdapter({
         apiKey: "test-key",
         fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(geminiResponse(JSON.stringify({ title: "x" }))),
-        model: "gemini-2.5-pro"
+        model: "gemini-2.5-pro",
+        maxAttempts: 1
       }).generatePack(brief)
-    ).rejects.toThrow("Gemini response did not match the brief schema");
+    ).rejects.toThrow("Gemini response did not match the content pack schema");
 
     await expect(
       createGeminiAdapter({
         apiKey: "test-key",
         fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ candidates: [] }), { status: 200 })),
-        model: "gemini-2.5-pro"
+        model: "gemini-2.5-pro",
+        maxAttempts: 1
       }).generatePack(brief)
     ).rejects.toThrow("Gemini response did not include JSON text");
 
@@ -454,7 +749,8 @@ describe("deterministic product fixture generation", () => {
         apiKey: "test-key",
         fetchImpl: abortingFetch,
         model: "gemini-2.5-pro",
-        timeoutMs: 1
+        timeoutMs: 1,
+        maxAttempts: 1
       }).generatePack(brief)
     ).rejects.toBeInstanceOf(GeminiGenerationError);
   });
@@ -473,4 +769,24 @@ function geminiResponse(text: string, status = 200): Response {
     }),
     { status }
   );
+}
+
+function geminiPack() {
+  const pack = generateDeterministicPack(brief);
+  return {
+    ...pack,
+    packId: "gemini_singing_mine_pack",
+    title: "Gemini Singing Mine",
+    nodes: pack.nodes.map((node) =>
+      node.id === "mine"
+        ? { ...node, title: "Echoing Mine" }
+        : node
+    ),
+    provenance: {
+      provider: "gemini",
+      workflowVersion: "gemini-test-output",
+      promptRegistryVersion: "frontier-forge-prompts@0.1.0",
+      generatedAt: new Date("2026-05-20T00:00:00.000Z").toISOString()
+    }
+  };
 }

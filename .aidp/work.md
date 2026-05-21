@@ -8,7 +8,7 @@ This file owns live operational state, active work, short memory, open ledger, a
 - Work route: docs-operator
 - Route phase: archive-sync-complete
 - Route-specific next step: no active project work; open a new routed item before future product/source/config/test writes.
-- Route-specific proof: passed; ready AIDP items were archived to `.aidp/history.md`.
+- Route-specific proof: passed; ready AIDP items were archived to `.aidp/history.md` after root tests, typecheck, lint, isolated E2E, OpenAPI verification, and git whitespace check passed.
 - Planning required by route: no
 - Planning source: none
 - Plan/spec status: absent
@@ -26,7 +26,7 @@ aidp_state:
   lifecycle_mode: normal
   work_route: docs-operator
   route_phase: archive-sync-complete
-  active_item_id: ARCHIVE-READY-AIDP-ITEMS-001
+  active_item_id: ARCHIVE-READY-AIDP-ITEMS-002
   item_status: archived
   risk: low
   approval_required: no
@@ -34,11 +34,11 @@ aidp_state:
   planning_required: no
   planning_source: none
   plan_status: absent
-  plan_summary: "Archive operator-reviewed ready AIDP items into history and leave no active project work."
+  plan_summary: "Archive operator-approved ready AIDP items after full proof and prepare the worktree for delivery commit."
   blueprint_context: not-applicable
   proof_status: passed
-  cleanup_required: no
-  cleanup_status: completed-no-artifacts
+  cleanup_required: yes
+  cleanup_status: completed-retained-dev-state
   blocked: no
   request_matches_active_item: yes
   pre_write_state: not-applicable
@@ -52,7 +52,7 @@ aidp_state:
     proof: ".aidp/work.md#route-specific-proof"
     cleanup: ".aidp/work.md#test-artifacts-and-cleanup"
     history: ".aidp/history.md"
-  updated_at: "2026-05-20"
+  updated_at: "2026-05-21"
 ```
 <!-- aidp-monitor:end -->
 
@@ -77,18 +77,18 @@ aidp_open_ledger:
   blockers: []
   pending_proofs: []
   completed_proofs:
-    - id: PROOF-ARCHIVE-READY-AIDP-ITEMS-001
-      item_id: ARCHIVE-READY-AIDP-ITEMS-001
-      proof_type: history-sync-proof
+    - id: PROOF-ARCHIVE-READY-AIDP-ITEMS-002
+      item_id: ARCHIVE-READY-AIDP-ITEMS-002
+      proof_type: "history-sync-root-proof-openapi-git-check"
       status: passed
       severity: low
-      created_at: "2026-05-20"
+      created_at: "2026-05-21"
       owner_ref: ".aidp/work.md#route-specific-proof"
   cleanup_obligations:
-    - id: CLEANUP-ARCHIVE-READY-AIDP-ITEMS-001
-      item_id: ARCHIVE-READY-AIDP-ITEMS-001
-      status: completed-no-artifacts
-      title: "Archive sync created no product artifacts, temp files, containers, or external state"
+    - id: CLEANUP-ARCHIVE-READY-AIDP-ITEMS-002
+      item_id: ARCHIVE-READY-AIDP-ITEMS-002
+      status: completed-retained-dev-state
+      title: "Proof reruns may have updated Vitest/Turbo/Next/Playwright caches; isolated Playwright started and stopped configured dev servers; no product runtime state was intentionally retained by the archive sync."
       owner_ref: ".aidp/work.md#test-artifacts-and-cleanup"
   operator_warnings:
     - "Monitor dashboard/check not run because aidp-monitor/ is excluded from project work."
@@ -97,9 +97,9 @@ aidp_open_ledger:
 
 ## Active Item
 
-- Item id: ARCHIVE-READY-AIDP-ITEMS-001
+- Item id: ARCHIVE-READY-AIDP-ITEMS-002
 - Item status: archived
-- Goal: Close operator-reviewed ready AIDP items by archiving their completion memory to `.aidp/history.md` and clearing `.aidp/work.md` of ready/open completed work.
+- Goal: Close operator-approved ready AIDP items by moving completion memory from `.aidp/work.md` to `.aidp/history.md` after full proof and prepare the repository for one delivery commit.
 - Lifecycle mode: normal
 - Work route: docs-operator
 - Route phase: archive-sync-complete
@@ -109,41 +109,42 @@ aidp_open_ledger:
 - Risk: low
 - Approval required: no
 - Approval status: not-required
-- Blueprint context: not-applicable; archive sync touched only AIDP operational/history files.
+- Blueprint context: not-applicable; archive sync updates AIDP live/history state only.
+- Context manifest: not required for this narrow docs-operator archive sync.
+- Accepted plan:
+  - Verify current ready items have passed proof and cleanup records.
+  - Rerun closure proof before archive sync.
+  - Archive all ready open ledger items into `.aidp/history.md`.
+  - Leave only parked `GAP-004` in live work state.
+  - Keep monitor dashboard state as not checked because `aidp-monitor/` is excluded.
 
 ### Route-Specific Proof
 
 - Proof status: passed.
-- Archived items:
-  - `CAP-SUPPLY-CHAIN-OPENAPI-OPS-001`
-  - `SWEEP-API-EDITOR-SECURITY-001`
-  - `BUGFIX-EXPORT-CONTRACT-001`
-  - `AUDIT-ENGINEERING-REQUIREMENTS-001`
-  - `DOCS-ENGINEERING-REQUIREMENTS-001`
-  - `CAP-TEST-COVERAGE-HARNESS-001`
-  - `CAP-DEV-COMMANDS-001`
-  - `BUGFIX-API-ENV-001`
-  - `PATCH-GITIGNORE-001`
-  - `CAP-RETIRE-MVP-LANGUAGE-001`
-  - `CAP-CLOUD-INDEPENDENT-PRODUCT-STACK-001`
-- History sync:
-  - `.aidp/history.md` now indexes 12 archived entries, including this archive-sync item.
-  - `.aidp/work.md` now has no `open_items`.
-  - `GAP-004` remains parked because monitor/dashboard state was not checked and should not be archived as completed work.
-- Dirty worktree explanation:
-  - Product/source/config/doc/test changes remain intentionally uncommitted from the archived remediation items.
-  - No changes were reverted.
+- Proof commands passed:
+  - `pnpm test`
+  - `pnpm typecheck`
+  - `pnpm lint`
+  - `pnpm test:e2e:isolated`
+  - `pnpm openapi:verify` passed after localhost access was allowed outside the sandbox.
+  - `git diff --check`
+- History sync proof:
+  - `.aidp/history.md` contains archived entries for the closed ready items and this archive sync.
+  - `.aidp/work.md` open ledger contains no open ready/active product items.
+  - Parked `GAP-004` remains intentionally parked.
 
 ### Test Artifacts And Cleanup
 
-- Cleanup required: no.
-- Archive sync created no product artifacts, temp files, containers, generated reports, or external state.
-- Existing retained artifacts from archived items remain as recorded in `.aidp/history.md`: build/test caches, coverage/Playwright output, Docker build cache/image, and `/tmp/frontier-forge-sbom.cdx.json` may exist.
+- Cleanup required: yes; completed-retained-dev-state.
+- Retained artifacts:
+  - Vitest/Turbo/Next/Playwright caches may be updated by proof commands.
+  - Isolated Playwright started and stopped configured dev servers.
+  - No product runtime database rows, containers, MinIO objects, or external state were intentionally retained by this archive sync.
 
 ### Handoff
 
-- Current state: no active AIDP project work.
-- Next action: create a new routed item in `.aidp/work.md` before any future product/source/config/test writes.
+- Current state: no active project work remains in `.aidp/work.md`.
+- Next action: stage and commit the current worktree as one delivery commit; open a new routed item before future product/source/config/test writes.
 
 ## Parked Latent Items
 

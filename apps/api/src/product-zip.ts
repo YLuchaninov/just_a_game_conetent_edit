@@ -67,6 +67,48 @@ export function createStoredZip(files: readonly ExportFile[]): Uint8Array {
   return Buffer.concat([...localParts, centralDirectory, end]);
 }
 
+export function readStoredZip(bytes: Uint8Array): ExportFile[] {
+  const buffer = Buffer.from(bytes);
+  const files: ExportFile[] = [];
+  let offset = 0;
+  while (offset + 30 <= buffer.length) {
+    const signature = buffer.readUInt32LE(offset);
+    if (signature === 0x02014b50 || signature === 0x06054b50) {
+      break;
+    }
+    if (signature !== 0x04034b50) {
+      throw new Error("ZIP file contains an unsupported entry header.");
+    }
+    const flags = buffer.readUInt16LE(offset + 6);
+    const compression = buffer.readUInt16LE(offset + 8);
+    const compressedSize = buffer.readUInt32LE(offset + 18);
+    const uncompressedSize = buffer.readUInt32LE(offset + 22);
+    const nameLength = buffer.readUInt16LE(offset + 26);
+    const extraLength = buffer.readUInt16LE(offset + 28);
+    if (compression !== 0) {
+      throw new Error("ZIP file uses compression that is not supported by this importer.");
+    }
+    if ((flags & 0x08) !== 0) {
+      throw new Error("ZIP file uses data descriptors that are not supported by this importer.");
+    }
+    const nameStart = offset + 30;
+    const bodyStart = nameStart + nameLength + extraLength;
+    const bodyEnd = bodyStart + compressedSize;
+    if (bodyEnd > buffer.length || compressedSize !== uncompressedSize) {
+      throw new Error("ZIP file entry is truncated or inconsistent.");
+    }
+    files.push({
+      path: buffer.subarray(nameStart, nameStart + nameLength).toString("utf8"),
+      body: buffer.subarray(bodyStart, bodyEnd).toString("utf8")
+    });
+    offset = bodyEnd;
+  }
+  if (files.length === 0) {
+    throw new Error("ZIP file did not contain readable stored entries.");
+  }
+  return files;
+}
+
 const crcTable = new Uint32Array(256).map((_, index) => {
   let value = index;
   for (let bit = 0; bit < 8; bit += 1) {
